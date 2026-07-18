@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #0A0B0D;
+  --surface: #121317;
+  --surface-raised: #17181D;
+  --border: #26272C;
+  --border-subtle: #1C1D22;
+  --text: #E8E9EC;
+  --text-secondary: #9DA0A8;
+  --text-faint: #63666E;
+  --accent: #2DD4BF;
+  --accent-dim: #134E48;
+  --status-running: #2DD4BF;
+  --status-waiting: #F5B84B;
+  --status-review: #A78BFA;
+  --status-done: #4ADE80;
+  --status-error: #F87171;
+  --status-idle: #63666E;
+  --font-ui: "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", monospace;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-raised: var(--surface-raised);
+  --color-line: var(--border);
+  --color-line-subtle: var(--border-subtle);
+  --color-ink: var(--text);
+  --color-ink-2: var(--text-secondary);
+  --color-ink-3: var(--text-faint);
+  --color-accent: var(--accent);
+  --color-accent-dim: var(--accent-dim);
+  --font-ui: var(--font-ui);
+  --font-mono: var(--font-mono);
+}
+
+html, body, #root { height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
+.tnum { font-variant-numeric: tabular-nums; }
+
+*:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+
+@keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+@keyframes card-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.card-in { animation: card-in 200ms ease-out both; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* macOS overlay titlebar: draggable strip */
+.titlebar-drag { -webkit-app-region: drag; app-region: drag; }
+.titlebar-drag button, .titlebar-drag input { -webkit-app-region: no-drag; app-region: no-drag; }
