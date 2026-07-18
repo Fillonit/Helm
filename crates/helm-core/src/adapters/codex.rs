@@ -78,11 +78,22 @@ pub fn spawn(
 
             let stdout = child.stdout.take().expect("stdout piped");
             let mut lines = BufReader::new(stdout).lines();
+            // Once all senders drop, `in_rx.recv()` returns `None` immediately and
+            // forever. Disable the recv arm after the first `None` so the turn loop
+            // does not busy-spin (re-killing the child) while draining stdout to EOF.
+            let mut channel_open = true;
             'turn: loop {
                 tokio::select! {
-                    msg = in_rx.recv() => match msg {
+                    msg = in_rx.recv(), if channel_open => match msg {
                         Some(AdapterMsg::Interrupt) => { let _ = child.start_kill(); }
-                        Some(AdapterMsg::Kill) | None => { let _ = child.start_kill(); killed = true; }
+                        Some(AdapterMsg::Kill) => { let _ = child.start_kill(); killed = true; }
+                        None => {
+                            // All senders dropped: kill once, stop polling recv, and
+                            // end the session after this turn drains.
+                            channel_open = false;
+                            killed = true;
+                            let _ = child.start_kill();
+                        }
                         Some(AdapterMsg::Write(_)) => {
                             let _ = engine.emit(session_id, SessionEvent::Message {
                                 role: "system".into(),
@@ -172,6 +183,28 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
 "#,
                 out = dir.display()
             ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        script
+    }
+
+    /// Slow fake codex: starts the thread, then sleeps so the turn is in-flight
+    /// long enough for the test to drop the sender mid-turn before any lines land.
+    fn write_slow_fake_codex(dir: &std::path::Path) -> std::path::PathBuf {
+        let script = dir.join("slow-fake-codex.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+echo '{"type":"thread.started","thread_id":"thread-fake-9"}'
+echo '{"type":"turn.started"}'
+sleep 5
+echo '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"codex says hi"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0}}'
+"#,
         )
         .unwrap();
         let mut perms = std::fs::metadata(&script).unwrap().permissions();
@@ -299,5 +332,70 @@ echo '{{"type":"turn.completed","usage":{{"input_tokens":10,"cached_input_tokens
             .unwrap()
             .expect("on_exit called");
         assert!(ok, "idle kill is a clean end");
+    }
+
+    /// Dropping the sender WHILE A TURN IS IN FLIGHT must terminate the task and
+    /// fire `on_exit` exactly once — without busy-spinning the inner turn loop.
+    /// The child sleeps so the turn is genuinely in-flight when we drop `tx`;
+    /// the `None` recv arm must kill once, stop polling, drain to EOF, and exit.
+    #[tokio::test]
+    async fn dropped_sender_mid_turn_fires_on_exit() {
+        let repo = temp_repo();
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(
+            Engine::new(
+                &dir.path().join("db"),
+                dir.path().join("wt"),
+                HelmConfig::default(),
+            )
+            .unwrap(),
+        );
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "cx").await.unwrap();
+        let s = engine
+            .create_session(w.id, "codex", AdapterMode::Structured)
+            .unwrap();
+        let script = write_slow_fake_codex(dir.path());
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<bool>();
+        let tx = spawn(
+            engine.clone(),
+            s.id,
+            std::path::PathBuf::from(&w.worktree_path),
+            script.to_string_lossy().to_string(),
+            vec![],
+            None,
+            Box::new(move |ok| {
+                let _ = done_tx.send(ok);
+            }),
+        )
+        .unwrap();
+
+        tx.send(AdapterMsg::Write("in-flight prompt".into()))
+            .unwrap();
+
+        // Wait until the turn is running (child spawned) before dropping.
+        wait_for(&engine, s.id, |evs| {
+            evs.iter().any(|e| {
+                matches!(
+                    &e.event,
+                    SessionEvent::Status {
+                        state: SessionState::Running
+                    }
+                )
+            })
+        })
+        .await;
+
+        // Close the channel mid-turn: hits the `None` recv arm in the turn loop.
+        drop(tx);
+
+        let ok = tokio::task::spawn_blocking(move || done_rx.recv_timeout(Duration::from_secs(10)))
+            .await
+            .unwrap()
+            .expect("on_exit called after mid-turn channel close");
+        assert!(ok, "channel close is a clean end");
     }
 }
