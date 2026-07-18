@@ -302,6 +302,46 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
                 .map_err(engine_err)?;
             Ok(serde_json::to_value(events).unwrap())
         }
+        "session.start" => {
+            let session = engine
+                .start_session(field_i64(p, "workspace_id")?, field_str(p, "agent")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(session).unwrap())
+        }
+        "session.send" => {
+            engine
+                .send_to_session(field_i64(p, "session_id")?, field_str(p, "text")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
+        "session.interrupt" => {
+            engine
+                .interrupt_session(field_i64(p, "session_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
+        "checkpoint.list" => {
+            let list = engine
+                .checkpoints(field_i64(p, "workspace_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(list).unwrap())
+        }
+        "checkpoint.restore" => {
+            engine
+                .restore_checkpoint(field_i64(p, "checkpoint_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
+        "usage.summary" => {
+            let wid = optional_field_i64(p, "workspace_id")?;
+            let summary = engine.usage(wid).await.map_err(engine_err)?;
+            Ok(serde_json::to_value(summary).unwrap())
+        }
         // events.subscribe is handled in handle_connection (Task 12), never here.
         _ => Err(RpcError {
             code: ERR_METHOD_NOT_FOUND,
