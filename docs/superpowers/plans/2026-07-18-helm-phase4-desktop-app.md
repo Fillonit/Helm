@@ -1028,6 +1028,29 @@ git commit -m "feat(app): add session tabs with shell terminal support"
 
 ---
 
+### Task 7c: Changes panel — the right-side review pane
+
+**Files:**
+- Create: `apps/desktop/src/components/ChangesPanel.tsx`
+- Modify: `crates/helm-core/src/worktree.rs`, `crates/helm-core/src/engine.rs`, `crates/helmd/src/server.rs`, `crates/helm-protocol/src/domain.rs`, `apps/desktop/src/lib/protocol.ts`, `apps/desktop/src/lib/client.ts`, `apps/desktop/src/App.tsx`
+- Test: worktree/engine/helmd Rust tests + `crates/helmd/tests/rpc.rs`
+
+**Interfaces:**
+- Consumes: existing `git::run`, diff-stat plumbing, the debounced refresh trigger from Task 4.
+- Produces (Superset-style right panel — file list first; hunk-level diff viewing is Plan 5):
+  - **Protocol:** `FileChange { path: String, additions: u32, deletions: u32, kind: String /* "modified"|"added"|"deleted"|"renamed"|"untracked" */ }` (Rust + TS mirror).
+  - **Engine:** `WorktreeManager::changed_files(worktree, base) -> Vec<FileChange>` — union of `git diff --numstat --name-status <base>...HEAD`, `git diff --numstat --name-status HEAD` (staged+unstaged vs HEAD), and untracked files (`ls-files --others --exclude-standard`, line counts as additions, kind "untracked"); merged per path (committed+uncommitted summed), ordered by path. TDD with a temp repo covering modified/added/deleted/untracked. `Engine::workspace_changed_files(workspace_id)` + helmd `workspace.changed_files {workspace_id}` → `[FileChange]` with an rpc.rs test.
+  - **UI:** right panel, 300px, `--surface`, hairline LEFT border, collapsible (⌘⇧C + a `PanelRight` icon-button in the workspace header; collapsed state remembered in a store). Header: "Changes" 11px uppercase faint + total `+N −N` tnum badge + refresh icon-button. Body: files grouped by directory (group header = dirname, 11px faint mono, ellipsis-middle for long paths); each row (h-7): kind icon 14px (lucide: `FilePen` modified / `FilePlus2` added / `FileMinus2` deleted / `FileQuestion` untracked, colored `--status-*`: waiting/done/error/idle respectively), filename 12.5px mono, right-aligned `+N −N` tnum 11px. Rows hover `--surface-raised`; click = no-op v1 (Plan 5 opens the diff). Empty state: "No changes yet" + faint hint. Refresh triggers: same debounced session-event trigger as diff stat + on panel open + manual refresh button.
+  - Sidebar diff-stat pill and panel totals come from the same store data (one fetch, two renders).
+
+- [ ] **Step 1: Rust — `changed_files` (TDD: worktree test with modified+added+deleted+untracked)** → engine method → helmd arm + rpc.rs test; `cargo test --workspace` + clippy green.
+- [ ] **Step 2: TS mirror + client wrapper + store slice (fetch/cached-by-workspace, debounced refresh shared with diff stat).**
+- [ ] **Step 3: ChangesPanel UI per spec; wire into App layout (sidebar | main | changes).**
+- [ ] **Step 4: Verify** — full Rust + `pnpm test` + `pnpm build`; manual smoke: agent edits files → panel populates live within the debounce window; screenshot to `.superpowers/sdd/task-7c-smoke.png`.
+- [ ] **Step 5: Commit** — `feat(app): add changes panel with per-file diff stats`
+
+---
+
 ### Task 8: Polish pass + verification + docs
 
 **Files:**
@@ -1035,7 +1058,13 @@ git commit -m "feat(app): add session tabs with shell terminal support"
 
 **Interfaces:** consumes everything; produces the dogfoodable v0.1 app.
 
+- [ ] **Step 0: Layout upgrade toward the Superset reference** (user-provided screenshot; keep Helm's own design language — tokens, Instrument Sans, teal — while adopting the structure):
+  - Sidebar: add a pinned footer row (`Settings` gear icon + label, ghost style, opens nothing yet — disabled with tooltip "Coming soon"); tighten project sections; workspace rows gain the branch on a second line ONLY when the name truncates (else inline).
+  - Workspace top bar: becomes a real bar (h-12, hairline bottom border): workspace name + branch left, StatusDot withLabel center-left, right cluster = Changes-panel toggle, Interrupt (contextual), Archive.
+  - Main column: session tab strip (Task 7b) sits directly under the top bar, Superset-style.
+  - Transcript/composer and TerminalPane fill the remaining height cleanly (no double scrollbars, composer never overlaps content).
 - [ ] **Step 1: Polish checklist** (each item is concrete and reviewable):
+  - Transcript: collapse consecutive duplicate status dividers (two `Running…` in a row render once); composer disabled on terminal session states (`done`/`errored`/`interrupted`) with a "Session ended — start a new tab" hint; send failure restores the composer text + shows an inline error; StatusDot inside the running divider drops its sr-only duplicate (visible label already present).
   - Window: `titleBarStyle: Overlay` verified — sidebar top strip drags the window; no dead zones.
   - Keyboard: ⌘N new workspace, ⌘Enter send, ⎋ interrupt (when running) — all registered via one `useHotkeys` hook (plain keydown listener util, no dep).
   - Empty/edge states: daemon down → banner + disabled composer with explanatory hint; session `errored` → red status divider in transcript with the state label; workspace archive confirm dialog ("Type the workspace name to confirm" NOT required — simple confirm with danger Button).
