@@ -1,7 +1,7 @@
 use crate::CoreError;
 use helm_protocol::{
-    AdapterMode, EventEnvelope, Project, Session, SessionEvent, SessionState, Workspace,
-    WorkspaceStatus,
+    AdapterMode, Checkpoint, EventEnvelope, Project, Session, SessionEvent, SessionState,
+    UsageSummary, Workspace, WorkspaceStatus,
 };
 use rusqlite::Connection;
 use std::path::Path;
@@ -38,6 +38,22 @@ CREATE TABLE IF NOT EXISTS events (
     payload TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (session_id, seq)
+);
+CREATE TABLE IF NOT EXISTS checkpoints (
+    id INTEGER PRIMARY KEY,
+    workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+    sha TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS usage (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES sessions(id),
+    model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cost_usd REAL NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 ";
 
@@ -184,6 +200,19 @@ impl Store {
         })
     }
 
+    pub fn get_session(&self, id: i64) -> Result<Session, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, workspace_id, agent, adapter, state, resume_token FROM sessions WHERE id = ?1",
+            [id],
+            row_to_session,
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound(format!("session {id}")),
+            other => CoreError::Db(other),
+        })
+    }
+
     pub fn list_sessions(&self, workspace_id: i64) -> Result<Vec<Session>, CoreError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -263,6 +292,94 @@ impl Store {
             })
             .collect())
     }
+
+    pub fn create_checkpoint(
+        &self,
+        workspace_id: i64,
+        sha: &str,
+        reason: &str,
+    ) -> Result<Checkpoint, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO checkpoints (workspace_id, sha, reason) VALUES (?1, ?2, ?3)",
+            rusqlite::params![workspace_id, sha, reason],
+        )?;
+        let id = conn.last_insert_rowid();
+        conn.query_row(
+            "SELECT id, workspace_id, sha, reason, created_at FROM checkpoints WHERE id = ?1",
+            [id],
+            row_to_checkpoint,
+        )
+        .map_err(CoreError::Db)
+    }
+
+    pub fn list_checkpoints(&self, workspace_id: i64) -> Result<Vec<Checkpoint>, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace_id, sha, reason, created_at FROM checkpoints
+             WHERE workspace_id = ?1 ORDER BY id DESC",
+        )?;
+        let rows = stmt
+            .query_map([workspace_id], row_to_checkpoint)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_checkpoint(&self, id: i64) -> Result<Checkpoint, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, workspace_id, sha, reason, created_at FROM checkpoints WHERE id = ?1",
+            [id],
+            row_to_checkpoint,
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound(format!("checkpoint {id}")),
+            other => CoreError::Db(other),
+        })
+    }
+
+    pub fn insert_usage(
+        &self,
+        session_id: i64,
+        model: &str,
+        input_tokens: i64,
+        output_tokens: i64,
+        cost_usd: f64,
+    ) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO usage (session_id, model, input_tokens, output_tokens, cost_usd)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![session_id, model, input_tokens, output_tokens, cost_usd],
+        )?;
+        Ok(())
+    }
+
+    pub fn usage_summary(&self, workspace_id: Option<i64>) -> Result<UsageSummary, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        let map = |row: &rusqlite::Row<'_>| {
+            Ok(UsageSummary {
+                input_tokens: row.get::<_, Option<i64>>(0)?.unwrap_or(0),
+                output_tokens: row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                cost_usd: row.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
+            })
+        };
+        let summary = match workspace_id {
+            Some(wid) => conn.query_row(
+                "SELECT SUM(u.input_tokens), SUM(u.output_tokens), SUM(u.cost_usd)
+                 FROM usage u JOIN sessions s ON s.id = u.session_id
+                 WHERE s.workspace_id = ?1",
+                [wid],
+                map,
+            )?,
+            None => conn.query_row(
+                "SELECT SUM(input_tokens), SUM(output_tokens), SUM(cost_usd) FROM usage",
+                [],
+                map,
+            )?,
+        };
+        Ok(summary)
+    }
 }
 
 fn enum_str<T: serde::Serialize>(v: &T) -> String {
@@ -307,6 +424,16 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         repo_path: row.get(2)?,
         base_branch: row.get(3)?,
         setup_script: row.get(4)?,
+    })
+}
+
+fn row_to_checkpoint(row: &rusqlite::Row<'_>) -> rusqlite::Result<Checkpoint> {
+    Ok(Checkpoint {
+        id: row.get(0)?,
+        workspace_id: row.get(1)?,
+        sha: row.get(2)?,
+        reason: row.get(3)?,
+        created_at: row.get(4)?,
     })
 }
 
@@ -460,5 +587,69 @@ mod tests {
         let tail = store.events_since(s.id, 3).unwrap();
         assert_eq!(tail.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![4, 5]);
         assert_eq!(store.events_since(s.id, 0).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn checkpoint_crud() {
+        let (_dir, store) = temp_store();
+        let pid = seeded(&store);
+        let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
+        let c1 = store
+            .create_checkpoint(w.id, "abc123", "before turn 1")
+            .unwrap();
+        let _c2 = store
+            .create_checkpoint(w.id, "def456", "before turn 2")
+            .unwrap();
+        assert!(c1.id > 0);
+        let list = store.list_checkpoints(w.id).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].sha, "def456", "newest first");
+        assert_eq!(store.get_checkpoint(c1.id).unwrap().reason, "before turn 1");
+        assert!(matches!(
+            store.get_checkpoint(9999),
+            Err(CoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn usage_summary_scopes_by_workspace() {
+        let (_dir, store) = temp_store();
+        let pid = seeded(&store);
+        let w1 = store
+            .create_workspace(pid, "a", "b1", "/c1", "main")
+            .unwrap();
+        let w2 = store
+            .create_workspace(pid, "b", "b2", "/c2", "main")
+            .unwrap();
+        let s1 = store
+            .create_session(w1.id, "claude", AdapterMode::Structured)
+            .unwrap();
+        let s2 = store
+            .create_session(w2.id, "codex", AdapterMode::Structured)
+            .unwrap();
+        store
+            .insert_usage(s1.id, "claude-fable-5", 100, 50, 0.10)
+            .unwrap();
+        store
+            .insert_usage(s1.id, "claude-fable-5", 200, 60, 0.20)
+            .unwrap();
+        store.insert_usage(s2.id, "gpt-5", 400, 70, 0.40).unwrap();
+
+        let w1_sum = store.usage_summary(Some(w1.id)).unwrap();
+        assert_eq!((w1_sum.input_tokens, w1_sum.output_tokens), (300, 110));
+        assert!((w1_sum.cost_usd - 0.30).abs() < 1e-9);
+
+        let all = store.usage_summary(None).unwrap();
+        assert_eq!(all.input_tokens, 700);
+    }
+
+    #[test]
+    fn usage_summary_empty_is_zero() {
+        let (_dir, store) = temp_store();
+        let sum = store.usage_summary(None).unwrap();
+        assert_eq!(
+            (sum.input_tokens, sum.output_tokens, sum.cost_usd),
+            (0, 0, 0.0)
+        );
     }
 }

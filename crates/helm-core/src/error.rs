@@ -10,6 +10,6 @@ pub enum CoreError {
     Git(String),
     #[error("worktree has uncommitted changes: {0}")]
     DirtyWorktree(String),
-    #[error("setup script failed: {0}")]
+    #[error("setup failed: {0}")]
     Setup(String),
 }

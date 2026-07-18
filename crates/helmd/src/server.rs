@@ -20,6 +20,14 @@ async fn handle_connection(engine: Arc<Engine>, stream: UnixStream) -> anyhow::R
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
 
+    // Signalled once the read loop ends so any live-forwarder tasks spawned for
+    // this connection stop waiting on the broadcast bus and release their
+    // `out_tx` clones promptly, letting the writer task observe channel-closed.
+    let shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
+
+    // NOTE (Phase 2 decision): out_tx is deliberately unbounded. helmd serves a
+    // single local client; a bounded channel + drop/re-sync policy is deferred
+    // until remote clients exist. Revisit before any networked transport.
     // All outbound lines (responses + event pushes) go through one channel so
     // concurrent writers never interleave partial lines.
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
@@ -50,7 +58,7 @@ async fn handle_connection(engine: Arc<Engine>, stream: UnixStream) -> anyhow::R
                 if req.method == "events.subscribe" {
                     // Special-cased so the outbound order is guaranteed:
                     // response first, then backlog pushes, then live pushes.
-                    subscribe_and_respond(engine.clone(), out_tx.clone(), &req);
+                    subscribe_and_respond(engine.clone(), out_tx.clone(), &req, shutdown.clone());
                     continue;
                 }
                 match dispatch(&engine, &req).await {
@@ -77,6 +85,7 @@ async fn handle_connection(engine: Arc<Engine>, stream: UnixStream) -> anyhow::R
         };
         out_tx.send(serde_json::to_string(&response)?)?;
     }
+    shutdown.notify_waiters();
     drop(out_tx);
     let _ = writer.await;
     Ok(())
@@ -86,6 +95,7 @@ fn subscribe_and_respond(
     engine: Arc<Engine>,
     out_tx: mpsc::UnboundedSender<String>,
     req: &RpcRequest,
+    shutdown: std::sync::Arc<tokio::sync::Notify>,
 ) {
     let send_error = |err: RpcError| {
         let resp = RpcResponse {
@@ -133,8 +143,17 @@ fn subscribe_and_respond(
     }
     // 3. Live pushes.
     tokio::spawn(async move {
+        // Create the Notified future ONCE, outside the loop, and pin it.
+        // Recreating it per iteration races against `notify_waiters`: a
+        // notification that fired between iterations would be missed.
+        let notified = shutdown.notified();
+        tokio::pin!(notified);
         loop {
-            match rx.recv().await {
+            let recv = tokio::select! {
+                r = rx.recv() => r,
+                _ = &mut notified => break, // connection closed — exit promptly
+            };
+            match recv {
                 Ok(env) => {
                     if let Some(sid) = session_filter {
                         if env.session_id != sid || env.seq <= last_seq {
@@ -161,6 +180,10 @@ fn subscribe_and_respond(
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
+        // NOTE: if notify_waiters fires before this future's first poll, the
+        // wakeup can be missed — the old exit path (push send fails on the
+        // next event) remains as the fallback, so worst case degrades to the
+        // pre-fix behavior instead of leaking forever.
     });
 }
 
@@ -278,6 +301,46 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
                 .events_since(field_i64(p, "session_id")?, after_seq)
                 .map_err(engine_err)?;
             Ok(serde_json::to_value(events).unwrap())
+        }
+        "session.start" => {
+            let session = engine
+                .start_session(field_i64(p, "workspace_id")?, field_str(p, "agent")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(session).unwrap())
+        }
+        "session.send" => {
+            engine
+                .send_to_session(field_i64(p, "session_id")?, field_str(p, "text")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
+        "session.interrupt" => {
+            engine
+                .interrupt_session(field_i64(p, "session_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
+        "checkpoint.list" => {
+            let list = engine
+                .checkpoints(field_i64(p, "workspace_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(list).unwrap())
+        }
+        "checkpoint.restore" => {
+            engine
+                .restore_checkpoint(field_i64(p, "checkpoint_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
+        "usage.summary" => {
+            let wid = optional_field_i64(p, "workspace_id")?;
+            let summary = engine.usage(wid).await.map_err(engine_err)?;
+            Ok(serde_json::to_value(summary).unwrap())
         }
         // events.subscribe is handled in handle_connection (Task 12), never here.
         _ => Err(RpcError {
