@@ -4,14 +4,31 @@ Fast agentic IDE orchestrator. Run many AI coding agents (Claude Code, Codex, an
 in parallel, each isolated in its own git worktree — with a persistent Rust daemon,
 event-sourced sessions, automatic checkpoints, and cost tracking.
 
-**Status:** pre-alpha. Engine, PTY sessions, and structured adapters (Claude Code
-stream-json, Codex exec --json) work; the desktop app is in progress.
+**Status:** pre-alpha. Engine, PTY + structured sessions, and the desktop app core
+(workspace sidebar, live transcript, terminal pane) work; diff review, board view,
+and notifications are in progress.
+
+## Desktop app
+
+A native macOS app (Tauri 2 + React) drives the full loop: projects and worktree
+workspaces in the sidebar, a live transcript of structured agent sessions (message,
+tool, and cost cards), an embedded terminal, and a per-workspace changes panel.
+
+```bash
+cd apps/desktop && pnpm install && pnpm tauri dev
+```
+
+Requires the workspace's Rust toolchain. `helmd` is auto-spawned from your `PATH`
+(or `$HELMD_BIN`), so the daemon comes up with the app.
+
+![Helm desktop app — a Claude session transcript with tool cards and a cost tick, a terminal tab, and the changes panel](docs/assets/helm-v0.1.png)
 
 ## Architecture
 
 - `helm-protocol` — shared types: domain models, session events, ndjson RPC envelopes
 - `helm-core` — engine: SQLite store, event bus, worktree manager, checkpoints, PTY adapter
 - `helmd` — daemon: Unix-socket ndjson RPC server owning all sessions
+- `apps/desktop` — Tauri 2 desktop app: React frontend + a thin Rust shell (`helm-tauri`) that owns the daemon connection
 
 ## Quickstart
 
