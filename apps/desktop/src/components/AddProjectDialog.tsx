@@ -17,9 +17,20 @@ export function AddProjectDialog({
   const [setupScript, setSetupScript] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{
+    repoPath?: string;
+    name?: string;
+    baseBranch?: string;
+  }>({});
 
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
+    const errors: typeof fieldErrors = {};
+    if (repoPath.trim() === "") errors.repoPath = "Required";
+    if (name.trim() === "") errors.name = "Required";
+    if (baseBranch.trim() === "") errors.baseBranch = "Required";
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) return;
     setError(null);
     setSubmitting(true);
     try {
@@ -36,9 +47,6 @@ export function AddProjectDialog({
     }
   };
 
-  const canSubmit =
-    repoPath.trim() !== "" && name.trim() !== "" && baseBranch.trim() !== "";
-
   return (
     <Dialog title="Add project" onClose={onClose}>
       <form onSubmit={submit} className="flex flex-col gap-3">
@@ -46,17 +54,20 @@ export function AddProjectDialog({
           label="Repository path"
           placeholder="/Users/you/code/my-repo"
           value={repoPath}
+          error={fieldErrors.repoPath}
           onChange={(e) => setRepoPath(e.target.value)}
         />
         <TextField
           label="Name"
           placeholder="my-repo"
           value={name}
+          error={fieldErrors.name}
           onChange={(e) => setName(e.target.value)}
         />
         <TextField
           label="Base branch"
           value={baseBranch}
+          error={fieldErrors.baseBranch}
           onChange={(e) => setBaseBranch(e.target.value)}
         />
         <TextField
@@ -72,11 +83,7 @@ export function AddProjectDialog({
           <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={!canSubmit || submitting}
-          >
+          <Button type="submit" variant="primary" disabled={submitting}>
             {submitting ? <Spinner size={14} /> : null}
             Add project
           </Button>

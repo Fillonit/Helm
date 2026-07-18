@@ -16,9 +16,15 @@ export function NewWorkspaceDialog({
   const [name, setName] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<string | undefined>(undefined);
 
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
+    if (name.trim() === "") {
+      setNameError("Required");
+      return;
+    }
+    setNameError(undefined);
     setError(null);
     setSubmitting(true);
     try {
@@ -37,6 +43,7 @@ export function NewWorkspaceDialog({
           label="Name"
           placeholder="fix-login-bug"
           value={name}
+          error={nameError}
           onChange={(e) => setName(e.target.value)}
         />
         {error ? (
@@ -46,11 +53,7 @@ export function NewWorkspaceDialog({
           <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={name.trim() === "" || submitting}
-          >
+          <Button type="submit" variant="primary" disabled={submitting}>
             {submitting ? <Spinner size={14} /> : null}
             Create
           </Button>

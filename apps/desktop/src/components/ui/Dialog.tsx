@@ -6,10 +6,14 @@ import {
   type ReactNode,
 } from "react";
 
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input, textarea, select, [tabindex]:not([tabindex="-1"])';
+
 /**
  * Modal shell: fixed centered panel over a dimming scrim. Escape or a scrim
- * click closes it; focus moves to the first focusable field on open. Enter
- * animation is scale-from-0.97 + fade (gated behind reduced-motion globally).
+ * click closes it; focus moves to the first field on open, is trapped within
+ * the panel (Tab/Shift+Tab wrap), and is restored to the triggering element on
+ * close. Enter animation is scale-from-0.97 + fade (reduced-motion gated).
  */
 export function Dialog({
   title,
@@ -28,6 +32,24 @@ export function Dialog({
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const panel = panelRef.current;
+      if (!panel) return;
+      const items = Array.from(
+        panel.querySelectorAll<HTMLElement>(FOCUSABLE),
+      ).filter((el) => el.offsetParent !== null);
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -35,10 +57,12 @@ export function Dialog({
   }, [onClose]);
 
   useEffect(() => {
-    const first = panelRef.current?.querySelector<HTMLElement>(
-      "input, textarea, button",
-    );
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const first = panelRef.current?.querySelector<HTMLElement>(FOCUSABLE);
     first?.focus();
+    return () => {
+      if (previouslyFocused?.isConnected) previouslyFocused.focus();
+    };
   }, []);
 
   return (
