@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Compass } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
+import { WorkspaceView } from "./components/WorkspaceView";
 import { DaemonBanner } from "./components/DaemonBanner";
 import { AddProjectDialog } from "./components/AddProjectDialog";
 import { NewWorkspaceDialog } from "./components/NewWorkspaceDialog";
@@ -103,16 +104,7 @@ export default function App(): JSX.Element {
   } else if (!selectedWorkspace) {
     main = <EmptyState title="Select a workspace" />;
   } else {
-    main = (
-      <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
-        <h1 className="text-[20px] font-semibold text-ink">
-          {selectedWorkspace.name}
-        </h1>
-        <p className="font-mono text-[12px] text-ink-3">
-          {selectedWorkspace.branch}
-        </p>
-      </div>
-    );
+    main = <WorkspaceView workspace={selectedWorkspace} />;
   }
 
   return (
