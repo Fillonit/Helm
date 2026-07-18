@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"019f740b-e49c-7051-9f89-82e7ff9d2649"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo fixture-test'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"/bin/zsh -lc 'echo fixture-test'","aggregated_output":"fixture-test\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"done"}}
+{"type":"turn.completed","usage":{"input_tokens":37632,"cached_input_tokens":27392,"output_tokens":265,"reasoning_output_tokens":224}}
