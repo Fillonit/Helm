@@ -1,3 +1,4 @@
+pub mod claude;
 pub mod claude_parser;
 pub mod codex_parser;
 pub mod pty;

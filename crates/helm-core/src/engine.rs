@@ -152,6 +152,10 @@ impl Engine {
         self.store.set_session_state(session_id, state)
     }
 
+    pub fn set_session_resume_token(&self, session_id: i64, token: &str) -> Result<(), CoreError> {
+        self.store.set_session_resume_token(session_id, token)
+    }
+
     pub async fn start_session(
         self: &std::sync::Arc<Self>,
         workspace_id: i64,
