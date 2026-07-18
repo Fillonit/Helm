@@ -1,5 +1,5 @@
 use crate::CoreError;
-use helm_protocol::Project;
+use helm_protocol::{AdapterMode, Project, Session, SessionState, Workspace, WorkspaceStatus};
 use rusqlite::Connection;
 use std::path::Path;
 use std::sync::Mutex;
@@ -99,6 +99,152 @@ impl Store {
             other => CoreError::Db(other),
         })
     }
+
+    pub fn create_workspace(
+        &self,
+        project_id: i64,
+        name: &str,
+        branch: &str,
+        worktree_path: &str,
+        base_branch: &str,
+    ) -> Result<Workspace, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO workspaces (project_id, name, branch, worktree_path, base_branch, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'active')",
+            rusqlite::params![project_id, name, branch, worktree_path, base_branch],
+        )?;
+        Ok(Workspace {
+            id: conn.last_insert_rowid(),
+            project_id,
+            name: name.into(),
+            branch: branch.into(),
+            worktree_path: worktree_path.into(),
+            base_branch: base_branch.into(),
+            status: WorkspaceStatus::Active,
+        })
+    }
+
+    pub fn list_workspaces(&self, project_id: i64) -> Result<Vec<Workspace>, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, project_id, name, branch, worktree_path, base_branch, status
+             FROM workspaces WHERE project_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([project_id], row_to_workspace)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_workspace(&self, id: i64) -> Result<Workspace, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, project_id, name, branch, worktree_path, base_branch, status
+             FROM workspaces WHERE id = ?1",
+            [id],
+            row_to_workspace,
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound(format!("workspace {id}")),
+            other => CoreError::Db(other),
+        })
+    }
+
+    pub fn set_workspace_status(&self, id: i64, status: WorkspaceStatus) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE workspaces SET status = ?1 WHERE id = ?2",
+            rusqlite::params![enum_str(&status), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn create_session(
+        &self,
+        workspace_id: i64,
+        agent: &str,
+        adapter: AdapterMode,
+    ) -> Result<Session, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO sessions (workspace_id, agent, adapter, state) VALUES (?1, ?2, ?3, 'starting')",
+            rusqlite::params![workspace_id, agent, enum_str(&adapter)],
+        )?;
+        Ok(Session {
+            id: conn.last_insert_rowid(),
+            workspace_id,
+            agent: agent.into(),
+            adapter,
+            state: SessionState::Starting,
+            resume_token: None,
+        })
+    }
+
+    pub fn list_sessions(&self, workspace_id: i64) -> Result<Vec<Session>, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace_id, agent, adapter, state, resume_token
+             FROM sessions WHERE workspace_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([workspace_id], row_to_session)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn set_session_state(&self, id: i64, state: SessionState) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET state = ?1 WHERE id = ?2",
+            rusqlite::params![enum_str(&state), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_resume_token(&self, id: i64, token: &str) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET resume_token = ?1 WHERE id = ?2",
+            rusqlite::params![token, id],
+        )?;
+        Ok(())
+    }
+}
+
+fn enum_str<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_value(v)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn enum_from_str<T: serde::de::DeserializeOwned>(s: &str) -> T {
+    serde_json::from_value(serde_json::Value::String(s.to_string())).unwrap()
+}
+
+fn row_to_workspace(row: &rusqlite::Row<'_>) -> rusqlite::Result<Workspace> {
+    Ok(Workspace {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        name: row.get(2)?,
+        branch: row.get(3)?,
+        worktree_path: row.get(4)?,
+        base_branch: row.get(5)?,
+        status: enum_from_str(&row.get::<_, String>(6)?),
+    })
+}
+
+fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
+    Ok(Session {
+        id: row.get(0)?,
+        workspace_id: row.get(1)?,
+        agent: row.get(2)?,
+        adapter: enum_from_str(&row.get::<_, String>(3)?),
+        state: enum_from_str(&row.get::<_, String>(4)?),
+        resume_token: row.get(5)?,
+    })
 }
 
 fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
@@ -152,5 +298,47 @@ mod tests {
             .unwrap();
         let p = &Store::open(&path).unwrap().list_projects().unwrap()[0];
         assert_eq!(p.setup_script.as_deref(), Some("make setup"));
+    }
+
+    use helm_protocol::{AdapterMode, SessionState, WorkspaceStatus};
+
+    fn seeded(store: &Store) -> i64 {
+        store.create_project("p", "/r", "main", None).unwrap().id
+    }
+
+    #[test]
+    fn workspace_lifecycle() {
+        let (_dir, store) = temp_store();
+        let pid = seeded(&store);
+        let w = store
+            .create_workspace(pid, "feat-x", "helm/feat-x", "/wt/feat-x", "main")
+            .unwrap();
+        assert_eq!(w.status, WorkspaceStatus::Active);
+        store
+            .set_workspace_status(w.id, WorkspaceStatus::Archived)
+            .unwrap();
+        assert_eq!(
+            store.get_workspace(w.id).unwrap().status,
+            WorkspaceStatus::Archived
+        );
+        assert_eq!(store.list_workspaces(pid).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn session_lifecycle() {
+        let (_dir, store) = temp_store();
+        let pid = seeded(&store);
+        let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
+        let s = store
+            .create_session(w.id, "claude-code", AdapterMode::Structured)
+            .unwrap();
+        assert_eq!(s.state, SessionState::Starting);
+        store
+            .set_session_state(s.id, SessionState::Running)
+            .unwrap();
+        store.set_session_resume_token(s.id, "sess-abc123").unwrap();
+        let got = &store.list_sessions(w.id).unwrap()[0];
+        assert_eq!(got.state, SessionState::Running);
+        assert_eq!(got.resume_token.as_deref(), Some("sess-abc123"));
     }
 }
