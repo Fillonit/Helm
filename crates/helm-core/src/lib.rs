@@ -1,6 +1,7 @@
 //! Helm engine: store, event bus, worktree manager, engine facade.
 
 pub mod bus;
+pub mod checkpoint;
 pub mod config;
 pub mod engine;
 pub mod error;
