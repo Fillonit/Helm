@@ -82,10 +82,14 @@ pub fn spawn(
             // forever. Disable the recv arm after the first `None` so the turn loop
             // does not busy-spin (re-killing the child) while draining stdout to EOF.
             let mut channel_open = true;
+            // Set when this turn's child is killed by an Interrupt (not a Kill /
+            // channel close). The session stays alive, so record the abort in the
+            // transcript before returning to WaitingForInput.
+            let mut turn_interrupted = false;
             'turn: loop {
                 tokio::select! {
                     msg = in_rx.recv(), if channel_open => match msg {
-                        Some(AdapterMsg::Interrupt) => { let _ = child.start_kill(); }
+                        Some(AdapterMsg::Interrupt) => { turn_interrupted = true; let _ = child.start_kill(); }
                         Some(AdapterMsg::Kill) => { let _ = child.start_kill(); killed = true; }
                         None => {
                             // All senders dropped: kill once, stop polling recv, and
@@ -119,6 +123,15 @@ pub fn spawn(
             let _ = child.wait().await;
             if killed {
                 break 'session;
+            }
+            if turn_interrupted {
+                let _ = engine.emit(
+                    session_id,
+                    SessionEvent::Message {
+                        role: "system".into(),
+                        text: "turn interrupted".into(),
+                    },
+                );
             }
             let _ = engine.emit(
                 session_id,
@@ -397,5 +410,97 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             .unwrap()
             .expect("on_exit called after mid-turn channel close");
         assert!(ok, "channel close is a clean end");
+    }
+
+    /// Interrupting a codex turn kills only that turn's child: the transcript
+    /// records "turn interrupted", the session returns to WaitingForInput, and
+    /// on_exit is NOT called (the session stays alive for the next turn).
+    #[tokio::test]
+    async fn interrupt_mid_turn_records_message_and_keeps_session_alive() {
+        let repo = temp_repo();
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(
+            Engine::new(
+                &dir.path().join("db"),
+                dir.path().join("wt"),
+                HelmConfig::default(),
+            )
+            .unwrap(),
+        );
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "cx").await.unwrap();
+        let s = engine
+            .create_session(w.id, "codex", AdapterMode::Structured)
+            .unwrap();
+        let script = write_slow_fake_codex(dir.path());
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<bool>();
+        let tx = spawn(
+            engine.clone(),
+            s.id,
+            std::path::PathBuf::from(&w.worktree_path),
+            script.to_string_lossy().to_string(),
+            vec![],
+            None,
+            Box::new(move |ok| {
+                let _ = done_tx.send(ok);
+            }),
+        )
+        .unwrap();
+
+        tx.send(AdapterMsg::Write("in-flight prompt".into()))
+            .unwrap();
+
+        // Wait until the turn is running (child spawned) before interrupting.
+        wait_for(&engine, s.id, |evs| {
+            evs.iter().any(|e| {
+                matches!(
+                    &e.event,
+                    SessionEvent::Status {
+                        state: SessionState::Running
+                    }
+                )
+            })
+        })
+        .await;
+
+        // Interrupt kills the turn's child; the session must survive.
+        tx.send(AdapterMsg::Interrupt).unwrap();
+
+        // Transcript records the abort and returns to WaitingForInput.
+        wait_for(&engine, s.id, |evs| {
+            evs.iter().any(|e| matches!(&e.event, SessionEvent::Message { role, text } if role == "system" && text == "turn interrupted"))
+        })
+        .await;
+        wait_for(&engine, s.id, |evs| {
+            evs.iter()
+                .filter(|e| {
+                    matches!(
+                        &e.event,
+                        SessionEvent::Status {
+                            state: SessionState::WaitingForInput
+                        }
+                    )
+                })
+                .count()
+                >= 2
+        })
+        .await;
+
+        // on_exit must NOT have fired: the session is still alive.
+        assert!(
+            done_rx.try_recv().is_err(),
+            "on_exit must not be called for an interrupted-but-live session"
+        );
+
+        // Confirm the session accepts a follow-up: Kill ends it cleanly via on_exit.
+        tx.send(AdapterMsg::Kill).unwrap();
+        let ok = tokio::task::spawn_blocking(move || done_rx.recv_timeout(Duration::from_secs(10)))
+            .await
+            .unwrap()
+            .expect("on_exit called after Kill");
+        assert!(ok, "kill after interrupt is a clean end");
     }
 }

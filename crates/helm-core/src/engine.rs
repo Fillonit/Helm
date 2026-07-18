@@ -239,6 +239,12 @@ impl Engine {
         Ok(())
     }
 
+    /// Interrupt semantics by adapter:
+    /// - pty: writes ctrl-C to the terminal; the child decides (may exit -> Interrupted).
+    /// - claude (structured): kills the session process; session ends Interrupted.
+    ///   (stream-json mode has no turn-abort control; restart the session to continue.)
+    /// - codex (structured): kills only the current turn's child; session stays alive
+    ///   and returns to WaitingForInput with a system message in the transcript.
     pub async fn interrupt_session(&self, session_id: i64) -> Result<(), CoreError> {
         let tx = self
             .runtime

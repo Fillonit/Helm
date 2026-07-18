@@ -84,6 +84,15 @@ into typed events (messages, tool calls/results, real token/cost usage) instead 
 scraping a terminal. Set `adapter = "pty"` on any agent to fall back to a plain
 terminal session.
 
+`session.interrupt` behaves differently per adapter, reflecting what each backend
+supports. In a **pty** session it writes ctrl-C to the terminal and the child
+decides what to do (it may exit, ending the session Interrupted). For **claude**
+structured sessions it kills the long-lived session process, so the session ends
+Interrupted — stream-json mode has no turn-abort control, so restart the session to
+keep going. For **codex** structured sessions it kills only the current turn's
+child; the session stays alive, records a `turn interrupted` system message in the
+transcript, and returns to WaitingForInput ready for the next turn.
+
 The quickstart above used a throwaway `cat` agent for a dependency-free demo:
 
 ```toml
