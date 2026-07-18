@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::signal::unix::{signal, SignalKind};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -30,14 +31,20 @@ async fn main() -> anyhow::Result<()> {
         sock_path.display()
     );
 
-    tokio::select! {
-        result = helmd::server::serve(engine, listener) => result?,
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let outcome = tokio::select! {
+        result = helmd::server::serve(engine, listener) => result,
         _ = tokio::signal::ctrl_c() => {
             eprintln!("helmd: shutting down");
+            Ok(())
         }
-    }
+        _ = sigterm.recv() => {
+            eprintln!("helmd: shutting down (SIGTERM)");
+            Ok(())
+        }
+    };
     let _ = std::fs::remove_file(&sock_path);
-    Ok(())
+    outcome
 }
 
 async fn ping(sock_path: &std::path::Path) -> bool {
