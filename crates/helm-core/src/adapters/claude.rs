@@ -55,9 +55,13 @@ pub fn spawn(
         let mut lines = BufReader::new(stdout).lines();
         let mut parser = ClaudeParser::new();
         let mut on_exit = Some(on_exit);
+        // Once all senders drop, `in_rx.recv()` returns `None` immediately and
+        // forever. Disable the recv arm after the first `None` so the loop does
+        // not busy-spin while draining stdout to EOF.
+        let mut channel_open = true;
         loop {
             tokio::select! {
-                msg = in_rx.recv() => match msg {
+                msg = in_rx.recv(), if channel_open => match msg {
                     Some(AdapterMsg::Write(text)) => {
                         let user_line = serde_json::json!({
                             "type": "user",
@@ -71,9 +75,14 @@ pub fn spawn(
                         let _ = engine.emit(session_id, SessionEvent::Status { state: SessionState::Running });
                         let _ = engine.set_session_state(session_id, SessionState::Running);
                     }
-                    Some(AdapterMsg::Interrupt) | Some(AdapterMsg::Kill) | None => {
+                    Some(AdapterMsg::Interrupt) | Some(AdapterMsg::Kill) => {
                         let _ = child.start_kill();
                         // keep looping: drain stdout until EOF, then reap below
+                    }
+                    None => {
+                        // All senders dropped: kill once, then stop polling recv.
+                        channel_open = false;
+                        let _ = child.start_kill();
                     }
                 },
                 line = lines.next_line() => match line {
@@ -245,6 +254,68 @@ done
             .unwrap()
             .expect("on_exit called");
         // killed => non-success is fine; the engine's on_exit decides final state
+        let _ = ok;
+    }
+
+    /// Dropping the sender (channel close) must terminate the task and fire
+    /// `on_exit` exactly once. This exercises the `None` recv arm that used to
+    /// busy-spin: close -> start_kill -> stdout EOF -> wait -> on_exit.
+    #[tokio::test]
+    async fn dropped_sender_fires_on_exit() {
+        let repo = temp_repo();
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(
+            Engine::new(
+                &dir.path().join("db"),
+                dir.path().join("wt"),
+                HelmConfig::default(),
+            )
+            .unwrap(),
+        );
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "cl").await.unwrap();
+        let s = engine
+            .create_session(w.id, "claude", AdapterMode::Structured)
+            .unwrap();
+        let script = write_fake_claude(dir.path());
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<bool>();
+        let tx = spawn(
+            engine.clone(),
+            s.id,
+            std::path::PathBuf::from(&w.worktree_path),
+            script.to_string_lossy().to_string(),
+            vec![],
+            None,
+            Box::new(move |ok| {
+                let _ = done_tx.send(ok);
+            }),
+        )
+        .unwrap();
+
+        tx.send(AdapterMsg::Write("do the thing".into())).unwrap();
+
+        wait_for(&engine, s.id, |evs| {
+            evs.iter().any(|e| {
+                matches!(
+                    &e.event,
+                    SessionEvent::Status {
+                        state: SessionState::WaitingForInput
+                    }
+                )
+            })
+        })
+        .await;
+
+        // Close the channel instead of sending Kill: hits the `None` recv arm.
+        drop(tx);
+
+        let ok = tokio::task::spawn_blocking(move || done_rx.recv_timeout(Duration::from_secs(10)))
+            .await
+            .unwrap()
+            .expect("on_exit called after channel close");
         let _ = ok;
     }
 }
