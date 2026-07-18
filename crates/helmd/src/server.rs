@@ -277,6 +277,13 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
                 .map_err(engine_err)?;
             Ok(json!({ "additions": additions, "deletions": deletions }))
         }
+        "workspace.changed_files" => {
+            let files = engine
+                .workspace_changed_files(field_i64(p, "workspace_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(files).unwrap())
+        }
         "session.create" => {
             let adapter: AdapterMode = serde_json::from_value(p["adapter"].clone())
                 .map_err(|_| bad_params("adapter must be \"structured\" or \"pty\""))?;

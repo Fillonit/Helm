@@ -65,6 +65,18 @@ pub struct Checkpoint {
     pub created_at: String,
 }
 
+/// A single changed file in a workspace, relative to its base branch. `kind` is
+/// one of "modified" | "added" | "deleted" | "renamed" | "untracked". Counts are
+/// the union of committed (base...HEAD) and uncommitted (vs HEAD) changes; for
+/// untracked files `additions` is the file's line count and `deletions` is 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub kind: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageRow {
     pub session_id: i64,
@@ -107,5 +119,17 @@ mod tests {
     #[test]
     fn adapter_mode_serializes_snake_case() {
         assert_eq!(serde_json::to_string(&AdapterMode::Pty).unwrap(), "\"pty\"");
+    }
+
+    #[test]
+    fn file_change_round_trips_through_json() {
+        let fc = FileChange {
+            path: "src/lib.rs".into(),
+            additions: 12,
+            deletions: 3,
+            kind: "modified".into(),
+        };
+        let json = serde_json::to_string(&fc).unwrap();
+        assert_eq!(serde_json::from_str::<FileChange>(&json).unwrap(), fc);
     }
 }

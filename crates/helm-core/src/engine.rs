@@ -1,7 +1,7 @@
 use crate::{checkpoint, CoreError, EventBus, HelmConfig, Store, WorktreeManager};
 use helm_protocol::{
-    AdapterMode, Checkpoint, EventEnvelope, Project, Session, SessionEvent, SessionState,
-    UsageSummary, Workspace, WorkspaceStatus,
+    AdapterMode, Checkpoint, EventEnvelope, FileChange, Project, Session, SessionEvent,
+    SessionState, UsageSummary, Workspace, WorkspaceStatus,
 };
 use std::path::{Path, PathBuf};
 use tokio::sync::broadcast;
@@ -91,6 +91,16 @@ impl Engine {
         let workspace = self.store.get_workspace(workspace_id)?;
         self.worktrees
             .diff_stat(Path::new(&workspace.worktree_path), &workspace.base_branch)
+            .await
+    }
+
+    pub async fn workspace_changed_files(
+        &self,
+        workspace_id: i64,
+    ) -> Result<Vec<FileChange>, CoreError> {
+        let workspace = self.store.get_workspace(workspace_id)?;
+        self.worktrees
+            .changed_files(Path::new(&workspace.worktree_path), &workspace.base_branch)
             .await
     }
 
@@ -684,6 +694,28 @@ done
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn workspace_changed_files_lists_modified_and_untracked() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine();
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "changes").await.unwrap();
+        let wt = std::path::PathBuf::from(&w.worktree_path);
+
+        std::fs::write(wt.join("README.md"), "# test\nextra\n").unwrap();
+        std::fs::write(wt.join("fresh.txt"), "new\n").unwrap();
+
+        let files = engine.workspace_changed_files(w.id).await.unwrap();
+        let kinds: std::collections::HashMap<_, _> = files
+            .iter()
+            .map(|f| (f.path.as_str(), f.kind.as_str()))
+            .collect();
+        assert_eq!(kinds.get("README.md"), Some(&"modified"));
+        assert_eq!(kinds.get("fresh.txt"), Some(&"untracked"));
     }
 
     #[tokio::test]

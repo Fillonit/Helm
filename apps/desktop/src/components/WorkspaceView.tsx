@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { PanelRight } from "lucide-react";
 import { Button } from "./ui/Button";
 import { StatusDot } from "./ui/StatusDot";
 import { SessionTabs } from "./SessionTabs";
@@ -98,6 +99,8 @@ export function WorkspaceView({
   const buffers = useSessions((s) => s.buffers);
   const activeByWorkspace = useSessions((s) => s.activeSessionByWorkspace);
   const archive = useWorkspaces((s) => s.archive);
+  const changesPanelCollapsed = useWorkspaces((s) => s.changesPanelCollapsed);
+  const toggleChangesPanel = useWorkspaces((s) => s.toggleChangesPanel);
 
   const wsSessions = useMemo(
     () => workspaceSessions(sessions, workspace.id),
@@ -160,6 +163,20 @@ export function WorkspaceView({
           >
             Archive
           </Button>
+          <button
+            type="button"
+            aria-label="Toggle changes panel"
+            aria-pressed={!changesPanelCollapsed}
+            title="Changes panel (⌘⇧C)"
+            onClick={toggleChangesPanel}
+            className={`grid size-7 place-items-center rounded-md transition-colors hover:bg-raised ${
+              changesPanelCollapsed
+                ? "text-ink-3 hover:text-ink-2"
+                : "text-accent"
+            }`}
+          >
+            <PanelRight size={15} strokeWidth={1.75} />
+          </button>
         </div>
       </header>
 

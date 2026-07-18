@@ -2,8 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   CreateProjectInput,
-  DiffStat,
   EventEnvelope,
+  FileChange,
   Project,
   Session,
   Workspace,
@@ -50,11 +50,11 @@ export function archiveWorkspace(id: number): Promise<void> {
   }) as Promise<void>;
 }
 
-export function workspaceDiffStat(id: number): Promise<DiffStat> {
+export function workspaceChangedFiles(id: number): Promise<FileChange[]> {
   return invoke("rpc", {
-    method: "workspace.diff_stat",
+    method: "workspace.changed_files",
     params: { workspace_id: id },
-  }) as Promise<DiffStat>;
+  }) as Promise<FileChange[]>;
 }
 
 export function listSessions(workspaceId: number): Promise<Session[]> {
@@ -126,28 +126,29 @@ export function daemonStatus(): Promise<string> {
   return invoke("daemon_status") as Promise<string>;
 }
 
-const DIFF_STAT_DEBOUNCE_MS = 2000;
+const CHANGES_DEBOUNCE_MS = 2000;
 
 /**
  * Subscribe once (from main.tsx) to the daemon's Tauri event streams. Routes
  * `helm://event` envelopes into the sessions store, mirrors `helm://daemon`
  * transitions into the daemon store, and — on reconnect (`"up"`) — re-hydrates
  * every live session buffer to catch up on events missed while disconnected.
- * Session events also debounce a diff-stat refresh for the owning workspace.
+ * Session events also debounce a changed-files refresh for the owning workspace
+ * (one fetch feeds both the sidebar diff-stat pill and the Changes panel).
  * Returns a teardown function that detaches both listeners.
  */
 export async function attachEventStream(): Promise<() => void> {
-  const diffStatTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  const changesTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
-  const scheduleDiffStat = (workspaceId: number): void => {
-    const existing = diffStatTimers.get(workspaceId);
+  const scheduleRefresh = (workspaceId: number): void => {
+    const existing = changesTimers.get(workspaceId);
     if (existing) clearTimeout(existing);
-    diffStatTimers.set(
+    changesTimers.set(
       workspaceId,
       setTimeout(() => {
-        diffStatTimers.delete(workspaceId);
-        void useWorkspaces.getState().refreshDiffStat(workspaceId);
-      }, DIFF_STAT_DEBOUNCE_MS),
+        changesTimers.delete(workspaceId);
+        void useWorkspaces.getState().refreshChangedFiles(workspaceId);
+      }, CHANGES_DEBOUNCE_MS),
     );
   };
 
@@ -156,7 +157,7 @@ export async function attachEventStream(): Promise<() => void> {
     useSessions.getState().ingest(env);
     const workspaceId =
       useSessions.getState().sessions[env.session_id]?.workspace_id;
-    if (workspaceId !== undefined) scheduleDiffStat(workspaceId);
+    if (workspaceId !== undefined) scheduleRefresh(workspaceId);
   });
 
   const unlistenDaemon = await listen<string>("helm://daemon", (e) => {
@@ -171,7 +172,7 @@ export async function attachEventStream(): Promise<() => void> {
   return () => {
     unlistenEvent();
     unlistenDaemon();
-    for (const timer of diffStatTimers.values()) clearTimeout(timer);
-    diffStatTimers.clear();
+    for (const timer of changesTimers.values()) clearTimeout(timer);
+    changesTimers.clear();
   };
 }

@@ -59,6 +59,16 @@ export interface DiffStat {
   deletions: number;
 }
 
+export type FileChangeKind =
+  "modified" | "added" | "deleted" | "renamed" | "untracked";
+
+export interface FileChange {
+  path: string;
+  additions: number;
+  deletions: number;
+  kind: FileChangeKind;
+}
+
 export interface CreateProjectInput {
   name: string;
   repo_path: string;

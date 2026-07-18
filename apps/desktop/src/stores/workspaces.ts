@@ -2,37 +2,56 @@ import { create } from "zustand";
 import type {
   CreateProjectInput,
   DiffStat,
+  FileChange,
   Project,
   Workspace,
 } from "../lib/protocol";
+import { diffTotals } from "../lib/changes";
 import {
   archiveWorkspace,
   createProject,
   createWorkspace,
   listProjects,
   listWorkspaces,
-  workspaceDiffStat,
+  workspaceChangedFiles,
 } from "../lib/client";
+
+const PANEL_COLLAPSED_KEY = "helm.changesPanelCollapsed";
+
+function readCollapsed(): boolean {
+  if (typeof localStorage === "undefined") return false;
+  return localStorage.getItem(PANEL_COLLAPSED_KEY) === "1";
+}
+
+function persistCollapsed(collapsed: boolean): void {
+  if (typeof localStorage === "undefined") return;
+  localStorage.setItem(PANEL_COLLAPSED_KEY, collapsed ? "1" : "0");
+}
 
 interface WorkspacesStore {
   projects: Project[];
   workspacesByProject: Record<number, Workspace[]>;
   diffStats: Record<number, DiffStat>;
+  changedFiles: Record<number, FileChange[]>;
   selectedWorkspaceId: number | null;
+  changesPanelCollapsed: boolean;
   loadProjects: () => Promise<void>;
   loadWorkspaces: (projectId: number) => Promise<void>;
   addProject: (input: CreateProjectInput) => Promise<Project>;
   addWorkspace: (projectId: number, name: string) => Promise<Workspace>;
   archive: (workspaceId: number) => Promise<void>;
   select: (workspaceId: number) => void;
-  refreshDiffStat: (workspaceId: number) => Promise<void>;
+  refreshChangedFiles: (workspaceId: number) => Promise<void>;
+  toggleChangesPanel: () => void;
 }
 
 export const useWorkspaces = create<WorkspacesStore>((set, get) => ({
   projects: [],
   workspacesByProject: {},
   diffStats: {},
+  changedFiles: {},
   selectedWorkspaceId: null,
+  changesPanelCollapsed: readCollapsed(),
   loadProjects: async (): Promise<void> => {
     const projects = await listProjects();
     set({ projects });
@@ -86,12 +105,22 @@ export const useWorkspaces = create<WorkspacesStore>((set, get) => ({
   },
   select: (workspaceId): void => {
     set({ selectedWorkspaceId: workspaceId });
-    void get().refreshDiffStat(workspaceId);
+    void get().refreshChangedFiles(workspaceId);
   },
-  refreshDiffStat: async (workspaceId): Promise<void> => {
-    const stat = await workspaceDiffStat(workspaceId);
+  // One fetch, two renders: the per-file changes feed both the Changes panel
+  // (rows + total badge) and the sidebar diff-stat pill (summed totals).
+  refreshChangedFiles: async (workspaceId): Promise<void> => {
+    const files = await workspaceChangedFiles(workspaceId);
     set((prev) => ({
-      diffStats: { ...prev.diffStats, [workspaceId]: stat },
+      changedFiles: { ...prev.changedFiles, [workspaceId]: files },
+      diffStats: { ...prev.diffStats, [workspaceId]: diffTotals(files) },
     }));
+  },
+  toggleChangesPanel: (): void => {
+    set((prev) => {
+      const collapsed = !prev.changesPanelCollapsed;
+      persistCollapsed(collapsed);
+      return { changesPanelCollapsed: collapsed };
+    });
   },
 }));

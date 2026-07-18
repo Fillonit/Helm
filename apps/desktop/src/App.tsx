@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Compass } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { WorkspaceView } from "./components/WorkspaceView";
+import { ChangesPanel } from "./components/ChangesPanel";
 import { DaemonBanner } from "./components/DaemonBanner";
 import { AddProjectDialog } from "./components/AddProjectDialog";
 import { NewWorkspaceDialog } from "./components/NewWorkspaceDialog";
@@ -36,6 +37,7 @@ export default function App(): JSX.Element {
   const projects = useWorkspaces((s) => s.projects);
   const workspacesByProject = useWorkspaces((s) => s.workspacesByProject);
   const selectedWorkspaceId = useWorkspaces((s) => s.selectedWorkspaceId);
+  const changesPanelCollapsed = useWorkspaces((s) => s.changesPanelCollapsed);
   const [dialog, setDialog] = useState<DialogState>(null);
 
   useEffect(() => {
@@ -81,6 +83,21 @@ export default function App(): JSX.Element {
     return () => window.removeEventListener("keydown", onKey);
   }, [dialog, projects, workspacesByProject, selectedWorkspaceId]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "c"
+      ) {
+        e.preventDefault();
+        useWorkspaces.getState().toggleChangesPanel();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const selectedWorkspace = Object.values(workspacesByProject)
     .flat()
     .find((w) => w.id === selectedWorkspaceId);
@@ -120,6 +137,9 @@ export default function App(): JSX.Element {
         <DaemonBanner />
         <div className="min-h-0 flex-1">{main}</div>
       </main>
+      {selectedWorkspace && !changesPanelCollapsed ? (
+        <ChangesPanel workspaceId={selectedWorkspace.id} />
+      ) : null}
       {dialog?.kind === "project" ? (
         <AddProjectDialog onClose={() => setDialog(null)} />
       ) : null}

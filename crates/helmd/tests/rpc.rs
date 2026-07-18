@@ -99,6 +99,59 @@ async fn full_project_workspace_flow_over_socket() {
 }
 
 #[tokio::test]
+async fn changed_files_over_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = temp_repo();
+    let sock = start_server(&dir).await;
+    let mut c = BufReader::new(UnixStream::connect(&sock).await.unwrap());
+
+    let p = call(
+        &mut c,
+        1,
+        "project.create",
+        serde_json::json!({
+            "name": "demo", "repo_path": repo.path().to_string_lossy(), "base_branch": "main"
+        }),
+    )
+    .await;
+    let pid = p.result.unwrap()["id"].as_i64().unwrap();
+    let w = call(
+        &mut c,
+        2,
+        "workspace.create",
+        serde_json::json!({"project_id": pid, "name": "changes"}),
+    )
+    .await;
+    let wres = w.result.unwrap();
+    let wid = wres["id"].as_i64().unwrap();
+    let worktree_path = wres["worktree_path"].as_str().unwrap().to_string();
+
+    // Drop an untracked file into the worktree.
+    std::fs::write(
+        std::path::Path::new(&worktree_path).join("new.txt"),
+        "line1\nline2\n",
+    )
+    .unwrap();
+
+    let changed = call(
+        &mut c,
+        3,
+        "workspace.changed_files",
+        serde_json::json!({"workspace_id": wid}),
+    )
+    .await;
+    let arr = changed.result.unwrap();
+    let files = arr.as_array().unwrap();
+    let entry = files
+        .iter()
+        .find(|f| f["path"] == "new.txt")
+        .expect("new.txt reported");
+    assert_eq!(entry["kind"], "untracked");
+    assert_eq!(entry["additions"], 2);
+    assert_eq!(entry["deletions"], 0);
+}
+
+#[tokio::test]
 async fn malformed_line_gets_invalid_request_error() {
     let dir = tempfile::tempdir().unwrap();
     let sock = start_server(&dir).await;
