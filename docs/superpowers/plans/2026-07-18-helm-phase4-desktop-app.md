@@ -1065,6 +1065,7 @@ git commit -m "feat(app): add session tabs with shell terminal support"
   - Transcript/composer and TerminalPane fill the remaining height cleanly (no double scrollbars, composer never overlaps content).
 - [ ] **Step 1: Polish checklist** (each item is concrete and reviewable):
   - Transcript: collapse consecutive duplicate status dividers (two `Running…` in a row render once); composer disabled on terminal session states (`done`/`errored`/`interrupted`) with a "Session ended — start a new tab" hint; send failure restores the composer text + shows an inline error; StatusDot inside the running divider drops its sr-only duplicate (visible label already present).
+  - Tabs: unread indicator — an inactive tab whose session receives new events shows a small `--accent` dot next to its StatusDot (cleared when the tab is activated); pure helper + vitest case. (Split panes — multiple sessions visible at once, per the user's Superset reference — are Plan 5's headline, NOT this phase.)
   - Window: `titleBarStyle: Overlay` verified — sidebar top strip drags the window; no dead zones.
   - Keyboard: ⌘N new workspace, ⌘Enter send, ⎋ interrupt (when running) — all registered via one `useHotkeys` hook (plain keydown listener util, no dep).
   - Empty/edge states: daemon down → banner + disabled composer with explanatory hint; session `errored` → red status divider in transcript with the state label; workspace archive confirm dialog ("Type the workspace name to confirm" NOT required — simple confirm with danger Button).
