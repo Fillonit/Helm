@@ -47,6 +47,19 @@ impl WorktreeManager {
         Ok(())
     }
 
+    /// Remove a worktree even if it has uncommitted or untracked changes.
+    /// Used by archive, a user-confirmed destructive action: the branch and its
+    /// commits survive, but the worktree (and any uncommitted work) is discarded.
+    pub async fn remove_force(
+        &self,
+        repo_path: &Path,
+        worktree_path: &Path,
+    ) -> Result<(), CoreError> {
+        let wt_str = worktree_path.to_string_lossy();
+        git::run(repo_path, &["worktree", "remove", "--force", &wt_str]).await?;
+        Ok(())
+    }
+
     /// Per-file changes for the review panel: the union of committed
     /// (`base...HEAD`), uncommitted (vs `HEAD`), and untracked files, merged per
     /// path with additions/deletions summed and ordered by path.

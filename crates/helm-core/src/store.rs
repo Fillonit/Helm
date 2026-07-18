@@ -256,6 +256,18 @@ impl Store {
         Ok(n)
     }
 
+    /// Mark a workspace's non-terminal sessions interrupted (used on archive,
+    /// when the worktree they run in is being removed).
+    pub fn interrupt_workspace_sessions(&self, workspace_id: i64) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET state = 'interrupted' \
+             WHERE workspace_id = ?1 AND state NOT IN ('done', 'errored', 'interrupted')",
+            [workspace_id],
+        )?;
+        Ok(())
+    }
+
     pub fn append_event(
         &self,
         session_id: i64,

@@ -86,8 +86,19 @@ impl Engine {
     pub async fn archive_workspace(&self, workspace_id: i64) -> Result<(), CoreError> {
         let workspace = self.store.get_workspace(workspace_id)?;
         let project = self.store.get_project(workspace.project_id)?;
+        // The worktree is about to be discarded — stop any live adapters holding
+        // it and mark the workspace's sessions interrupted.
+        for s in self.store.list_sessions(workspace_id)? {
+            if let Some(tx) = self.runtime.sender_for(s.id) {
+                let _ = tx.send(crate::adapters::AdapterMsg::Kill);
+            }
+            self.runtime.remove(s.id);
+        }
+        self.store.interrupt_workspace_sessions(workspace_id)?;
+        // Force-remove: archive is user-confirmed and its dialog states the
+        // worktree is removed, so uncommitted/untracked changes are discarded.
         self.worktrees
-            .remove(
+            .remove_force(
                 Path::new(&project.repo_path),
                 Path::new(&workspace.worktree_path),
             )
@@ -224,8 +235,10 @@ impl Engine {
             },
         };
         self.runtime.register(session.id, tx);
-        self.store
-            .set_session_state(session.id, SessionState::Running)?;
+        // Do NOT force a state here: each adapter emits its own real initial
+        // status synchronously during spawn (WaitingForInput for idle
+        // structured agents, Running for a live PTY), and forcing Running would
+        // wrongly freeze structured sessions as "working" with no way to type.
 
         Ok(session)
     }
@@ -502,7 +515,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_refuses_dirty_then_succeeds_when_clean() {
+    async fn archive_force_removes_dirty_worktree() {
         let repo = temp_repo();
         let (_dir, engine) = temp_engine();
         let p = engine
@@ -511,15 +524,15 @@ mod tests {
         let w = engine.create_workspace(p.id, "b").await.unwrap();
         let wt = std::path::PathBuf::from(&w.worktree_path);
 
+        // A dirty worktree (uncommitted/untracked changes) must still archive:
+        // archive is user-confirmed and discards the worktree by contract.
         std::fs::write(wt.join("junk.txt"), "x").unwrap();
-        assert!(matches!(
-            engine.archive_workspace(w.id).await,
-            Err(CoreError::DirtyWorktree(_))
-        ));
-
-        std::fs::remove_file(wt.join("junk.txt")).unwrap();
         engine.archive_workspace(w.id).await.unwrap();
         assert!(!wt.exists());
+        assert_eq!(
+            engine.list_workspaces(p.id).unwrap()[0].status,
+            WorkspaceStatus::Archived
+        );
     }
 
     #[tokio::test]
