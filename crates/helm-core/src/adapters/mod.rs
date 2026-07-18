@@ -1,4 +1,5 @@
 pub mod claude_parser;
+pub mod codex_parser;
 pub mod pty;
 
 /// Control messages a running adapter accepts.
