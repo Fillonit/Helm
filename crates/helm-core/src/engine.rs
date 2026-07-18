@@ -172,9 +172,23 @@ impl Engine {
             .store
             .create_session(workspace_id, agent, def.adapter)?;
 
-        // Subscribe BEFORE spawning so the watcher can never miss a terminal
-        // Status event from a process that exits instantly.
-        let mut rx = self.subscribe();
+        // Cleanup is driven by the PTY pump (not a laggable bus watcher): the
+        // pump invokes this closure exactly once when the child exits. It
+        // decides the final state, records it, and releases the runtime handle.
+        let engine = self.clone();
+        let sid = session.id;
+        let on_exit: Box<dyn FnOnce(bool) + Send> = Box::new(move |success| {
+            let state = if success {
+                SessionState::Done
+            } else if engine.runtime.was_interrupted(sid) {
+                SessionState::Interrupted
+            } else {
+                SessionState::Errored
+            };
+            let _ = engine.emit(sid, SessionEvent::Status { state });
+            let _ = engine.set_session_state(sid, state);
+            engine.runtime.remove(sid);
+        });
 
         let tx = crate::adapters::pty::spawn(
             self.clone(),
@@ -182,50 +196,11 @@ impl Engine {
             std::path::PathBuf::from(&workspace.worktree_path),
             def.command,
             def.args,
+            on_exit,
         )?;
-        self.runtime.register(session.id, tx).await;
+        self.runtime.register(session.id, tx);
         self.store
             .set_session_state(session.id, SessionState::Running)?;
-
-        // Watcher: upgrade Errored -> Interrupted when the exit was user-requested,
-        // and clean up the runtime handle on any terminal state.
-        let engine = self.clone();
-        let sid = session.id;
-        tokio::spawn(async move {
-            loop {
-                match rx.recv().await {
-                    Ok(env) if env.session_id == sid => {
-                        if let SessionEvent::Status { state } = env.event {
-                            match state {
-                                SessionState::Errored => {
-                                    if engine.runtime.was_interrupted(sid).await {
-                                        let _ = engine.emit(
-                                            sid,
-                                            SessionEvent::Status {
-                                                state: SessionState::Interrupted,
-                                            },
-                                        );
-                                        let _ = engine
-                                            .store
-                                            .set_session_state(sid, SessionState::Interrupted);
-                                    }
-                                    engine.runtime.remove(sid).await;
-                                    break;
-                                }
-                                SessionState::Done | SessionState::Interrupted => {
-                                    engine.runtime.remove(sid).await;
-                                    break;
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
 
         Ok(session)
     }
@@ -234,7 +209,6 @@ impl Engine {
         let tx = self
             .runtime
             .sender_for(session_id)
-            .await
             .ok_or_else(|| CoreError::NotFound(format!("running session {session_id}")))?;
         // Checkpoint before every turn — agent-agnostic safety net.
         let session = self.store.get_session(session_id)?;
@@ -252,9 +226,8 @@ impl Engine {
         let tx = self
             .runtime
             .sender_for(session_id)
-            .await
             .ok_or_else(|| CoreError::NotFound(format!("running session {session_id}")))?;
-        self.runtime.mark_interrupted(session_id).await;
+        self.runtime.mark_interrupted(session_id);
         tx.send(crate::adapters::AdapterMsg::Interrupt)
             .map_err(|_| CoreError::NotFound(format!("running session {session_id}")))?;
         Ok(())
@@ -282,11 +255,12 @@ async fn run_setup_script(worktree: &Path, script: &str) -> Result<(), CoreError
         .current_dir(worktree)
         .output()
         .await
-        .map_err(|e| CoreError::Setup(format!("failed to spawn: {e}")))?;
+        .map_err(|e| CoreError::Setup(format!("setup script: failed to spawn: {e}")))?;
     if !out.status.success() {
-        return Err(CoreError::Setup(
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ));
+        return Err(CoreError::Setup(format!(
+            "setup script: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
     }
     Ok(())
 }

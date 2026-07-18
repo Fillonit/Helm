@@ -14,13 +14,18 @@ enum PtyOut {
 }
 
 /// Spawn `command args...` inside a PTY with cwd = worktree.
-/// Emits Running immediately, PtyOutput chunks, and a final Done/Errored.
+///
+/// Emits Running immediately and PtyOutput chunks. The pump does NOT decide the
+/// terminal state itself: when the child exits it invokes `on_exit(success)`
+/// exactly once (with `success = false` if any output emit failed), and the
+/// caller's closure records the final state and releases the runtime handle.
 pub fn spawn(
     engine: Arc<Engine>,
     session_id: i64,
     worktree: PathBuf,
     command: String,
     args: Vec<String>,
+    on_exit: Box<dyn FnOnce(bool) + Send>,
 ) -> Result<mpsc::UnboundedSender<AdapterMsg>, CoreError> {
     let pty = native_pty_system();
     let pair = pty
@@ -107,25 +112,30 @@ pub fn spawn(
     let master = pair.master;
     tokio::spawn(async move {
         let _master = master; // keep alive for the duration of the session
+        let mut on_exit = Some(on_exit);
+        // A failed output emit must not skip terminal delivery: keep draining
+        // until `Exited` arrives, just stop emitting further data chunks.
+        let mut emit_failed = false;
         while let Some(out) = out_rx.recv().await {
             match out {
                 PtyOut::Data(bytes) => {
+                    if emit_failed {
+                        continue;
+                    }
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
                     if engine
                         .emit(session_id, SessionEvent::PtyOutput { data_base64: b64 })
                         .is_err()
                     {
-                        break;
+                        emit_failed = true;
                     }
                 }
                 PtyOut::Exited(success) => {
-                    let state = if success {
-                        SessionState::Done
-                    } else {
-                        SessionState::Errored
-                    };
-                    let _ = engine.emit(session_id, SessionEvent::Status { state });
-                    let _ = engine.set_session_state(session_id, state);
+                    // Exactly-once terminal delivery on every path. A dropped
+                    // output chunk downgrades the outcome to a failure.
+                    if let Some(f) = on_exit.take() {
+                        f(success && !emit_failed);
+                    }
                     break;
                 }
             }
@@ -192,6 +202,20 @@ mod tests {
         (repo, dir, engine, s.id, wt)
     }
 
+    /// Mirrors the old pump behavior: record the terminal state from the exit
+    /// success flag, so the existing assertions hold unchanged.
+    fn on_exit(engine: Arc<Engine>, sid: i64) -> Box<dyn FnOnce(bool) + Send> {
+        Box::new(move |success| {
+            let state = if success {
+                SessionState::Done
+            } else {
+                SessionState::Errored
+            };
+            let _ = engine.emit(sid, SessionEvent::Status { state });
+            let _ = engine.set_session_state(sid, state);
+        })
+    }
+
     fn decoded_output(events: &[helm_protocol::EventEnvelope]) -> String {
         let mut bytes = Vec::new();
         for env in events {
@@ -230,7 +254,15 @@ mod tests {
     #[tokio::test]
     async fn cat_echoes_input_and_exits_done_on_eof() {
         let (_r, _d, engine, sid, wt) = setup().await;
-        let tx = spawn(engine.clone(), sid, wt, "cat".into(), vec![]).unwrap();
+        let tx = spawn(
+            engine.clone(),
+            sid,
+            wt,
+            "cat".into(),
+            vec![],
+            on_exit(engine.clone(), sid),
+        )
+        .unwrap();
 
         tx.send(AdapterMsg::Write("hello-helm\n".into())).unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -255,6 +287,7 @@ mod tests {
             wt,
             "sh".into(),
             vec!["-c".into(), "exit 3".into()],
+            on_exit(engine.clone(), sid),
         )
         .unwrap();
         wait_for_state(&engine, sid, SessionState::Errored).await;
@@ -269,6 +302,7 @@ mod tests {
             wt,
             "sh".into(),
             vec!["-c".into(), "sleep 300".into()],
+            on_exit(engine.clone(), sid),
         )
         .unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;

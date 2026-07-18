@@ -1,6 +1,15 @@
 use crate::{git, CoreError};
 use std::path::Path;
 
+/// Removes the temp index file on drop, so an early `?` return never leaks it.
+struct TempIndexGuard<'a>(&'a str);
+
+impl Drop for TempIndexGuard<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
 /// Snapshot the full worktree state (tracked + untracked, gitignore respected)
 /// as a commit object, without touching the real index, HEAD, or working tree.
 /// The commit is pinned via refs/helm/checkpoints/<sha12> so gc never eats it.
@@ -13,6 +22,9 @@ pub async fn snapshot(worktree: &Path) -> Result<String, CoreError> {
     let index_path = tmp_index.path().to_string_lossy().to_string();
     drop(tmp_index); // remove the empty file, keep the unique path
 
+    // `git add -A` recreates the file at this path; the guard deletes it on
+    // every exit path (success or early `?`).
+    let _index_guard = TempIndexGuard(&index_path);
     let env: &[(&str, &str)] = &[("GIT_INDEX_FILE", &index_path)];
     git::run_with_env(worktree, &["add", "-A"], env).await?;
     let tree = git::run_with_env(worktree, &["write-tree"], env).await?;
@@ -22,7 +34,6 @@ pub async fn snapshot(worktree: &Path) -> Result<String, CoreError> {
         &["commit-tree", &tree, "-p", &head, "-m", "helm checkpoint"],
     )
     .await?;
-    let _ = std::fs::remove_file(&index_path);
     let refname = format!("refs/helm/checkpoints/{}", &sha[..12]);
     git::run(worktree, &["update-ref", &refname, &sha]).await?;
     Ok(sha)
