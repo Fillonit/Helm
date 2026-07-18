@@ -2,8 +2,8 @@ import { Plus } from "lucide-react";
 import type { ReactNode } from "react";
 import { StatusDot } from "./ui/StatusDot";
 import { useWorkspaces } from "../stores/workspaces";
-import { useSessions } from "../stores/sessions";
-import type { Session, Workspace } from "../lib/protocol";
+import { sidebarState, useSessions } from "../stores/sessions";
+import type { Session, SessionState, Workspace } from "../lib/protocol";
 
 function IconButton({
   label,
@@ -26,16 +26,15 @@ function IconButton({
   );
 }
 
-function latestSessionState(
+function workspaceSessionState(
   sessions: Record<number, Session>,
   workspaceId: number,
 ): string {
-  let latest: Session | undefined;
-  for (const s of Object.values(sessions)) {
-    if (s.workspace_id !== workspaceId) continue;
-    if (!latest || s.id > latest.id) latest = s;
-  }
-  return latest?.state ?? "idle";
+  const states: SessionState[] = Object.values(sessions)
+    .filter((s) => s.workspace_id === workspaceId)
+    .sort((a, b) => a.id - b.id)
+    .map((s) => s.state);
+  return sidebarState(states);
 }
 
 function WorkspaceRow({
@@ -49,7 +48,7 @@ function WorkspaceRow({
 }): JSX.Element {
   const sessions = useSessions((s) => s.sessions);
   const diff = useWorkspaces((s) => s.diffStats[workspace.id]);
-  const state = latestSessionState(sessions, workspace.id);
+  const state = workspaceSessionState(sessions, workspace.id);
 
   return (
     <button

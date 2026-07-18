@@ -63,7 +63,9 @@ export function TerminalPane({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
-    fit.fit();
+    // With tabs a pane can mount into a zero-sized container; fit throws on a
+    // 0-dimension, so guard the initial fit exactly like the ResizeObserver.
+    if (host.clientWidth > 0 && host.clientHeight > 0) fit.fit();
     term.focus();
     termRef.current = term;
 

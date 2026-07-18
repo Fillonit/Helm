@@ -26,8 +26,16 @@ impl Default for HelmConfig {
             args: Vec::new(),
             adapter: AdapterMode::Structured,
         };
+        // A "Terminal" tab is just `session.start(workspace, "shell")`; resolve
+        // the user's login shell at config load, falling back to zsh on macOS.
+        let shell = AgentDef {
+            name: "shell".into(),
+            command: std::env::var("SHELL").unwrap_or_else(|_| "zsh".into()),
+            args: vec!["-l".into()],
+            adapter: AdapterMode::Pty,
+        };
         HelmConfig {
-            agents: vec![builtin("claude"), builtin("codex")],
+            agents: vec![builtin("claude"), builtin("codex"), shell],
         }
     }
 }
@@ -73,6 +81,11 @@ mod tests {
             AdapterMode::Structured
         );
         assert_eq!(cfg.agent("codex").unwrap().adapter, AdapterMode::Structured);
+
+        let shell = cfg.agent("shell").expect("shell builtin present");
+        assert_eq!(shell.adapter, AdapterMode::Pty);
+        assert_eq!(shell.args, vec!["-l"]);
+        assert!(!shell.command.is_empty());
     }
 
     #[test]

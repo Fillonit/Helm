@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { ingestEnvelope, type SessionBuffer } from "./sessions";
-import type { EventEnvelope } from "../lib/protocol";
+import {
+  ingestEnvelope,
+  selectSession,
+  sidebarState,
+  type SessionBuffer,
+} from "./sessions";
+import type { EventEnvelope, SessionState } from "../lib/protocol";
 
 const env = (seq: number, text = `m${seq}`): EventEnvelope => ({
   session_id: 1,
@@ -33,5 +38,43 @@ describe("ingestEnvelope", () => {
     buf = ingestEnvelope(buf, env(1));
     expect(buf.events.map((e) => e.seq)).toEqual([1, 2]);
     expect(buf.lastSeq).toBe(2);
+  });
+});
+
+describe("selectSession", () => {
+  it("activates the newest session on create", () => {
+    const next = selectSession(
+      { 1: 3 },
+      { type: "activate", workspaceId: 1, sessionId: 7 },
+    );
+    expect(next[1]).toBe(7);
+  });
+
+  it("selects the first session on load", () => {
+    const next = selectSession(
+      {},
+      { type: "reconcile", workspaceId: 1, sessionIds: [3, 4, 5] },
+    );
+    expect(next[1]).toBe(3);
+  });
+
+  it("falls back to the next remaining when the active disappears", () => {
+    const next = selectSession(
+      { 1: 4 },
+      { type: "reconcile", workspaceId: 1, sessionIds: [3, 5] },
+    );
+    expect(next[1]).toBe(3);
+  });
+});
+
+describe("sidebarState", () => {
+  it("returns the most attention-worthy state by priority", () => {
+    const states: SessionState[] = ["running", "errored", "done"];
+    expect(sidebarState(states)).toBe("errored");
+  });
+
+  it("falls back to the newest session's state when none demand attention", () => {
+    const states: SessionState[] = ["done", "interrupted"];
+    expect(sidebarState(states)).toBe("interrupted");
   });
 });

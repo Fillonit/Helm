@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "./ui/Button";
 import { StatusDot } from "./ui/StatusDot";
+import { SessionTabs } from "./SessionTabs";
 import { Transcript } from "./Transcript";
 import { Composer } from "./Composer";
 import { TerminalPane } from "./TerminalPane";
@@ -11,27 +12,27 @@ import type { Session, Workspace } from "../lib/protocol";
 
 const AGENTS = ["claude", "codex"] as const;
 
-function latestSession(
+function workspaceSessions(
   sessions: Record<number, Session>,
   workspaceId: number,
-): Session | undefined {
-  let latest: Session | undefined;
-  for (const s of Object.values(sessions)) {
-    if (s.workspace_id !== workspaceId) continue;
-    if (!latest || s.id > latest.id) latest = s;
-  }
-  return latest;
+): Session[] {
+  return Object.values(sessions)
+    .filter((s) => s.workspace_id === workspaceId)
+    .sort((a, b) => a.id - b.id);
 }
 
-function StartBlock({ workspace }: { workspace: Workspace }): JSX.Element {
+function StartBlock({
+  onStart,
+}: {
+  onStart: (agent: string) => Promise<void>;
+}): JSX.Element {
   const [agent, setAgent] = useState<string>(AGENTS[0]);
   const [starting, setStarting] = useState(false);
 
   const start = async (): Promise<void> => {
     setStarting(true);
     try {
-      const session = await startSession(workspace.id, agent);
-      useSessions.getState().setSessions([session]);
+      await onStart(agent);
     } finally {
       setStarting(false);
     }
@@ -81,9 +82,12 @@ function StartBlock({ workspace }: { workspace: Workspace }): JSX.Element {
 }
 
 /**
- * The main pane for a selected workspace: a header (name, branch, live status,
- * Interrupt/Archive actions) over either a start block (no session yet) or the
- * transcript + composer for the workspace's single session.
+ * The main pane for a selected workspace: a header (name, branch, active-tab
+ * status, Interrupt/Archive) over a tab strip of the workspace's concurrent
+ * sessions and the body of whichever tab is active — Transcript + Composer for
+ * structured agents, a TerminalPane for PTY shells. Inactive tabs keep
+ * streaming into their store buffers; their tab dots update live. An empty
+ * workspace shows the start block instead.
  */
 export function WorkspaceView({
   workspace,
@@ -92,22 +96,42 @@ export function WorkspaceView({
 }): JSX.Element {
   const sessions = useSessions((s) => s.sessions);
   const buffers = useSessions((s) => s.buffers);
+  const activeByWorkspace = useSessions((s) => s.activeSessionByWorkspace);
   const archive = useWorkspaces((s) => s.archive);
 
-  const session = useMemo(
-    () => latestSession(sessions, workspace.id),
+  const wsSessions = useMemo(
+    () => workspaceSessions(sessions, workspace.id),
     [sessions, workspace.id],
   );
-  const buffer = session ? buffers[session.id] : undefined;
-  const state = session?.state;
 
-  // Load prior events when opening a session whose buffer isn't populated yet
-  // (e.g. selecting a workspace that already ran before this app launched).
-  // Live events continue to arrive via the daemon push stream.
-  const sessionId = session?.id;
+  // Reconcile the active tab whenever the workspace's session set changes:
+  // first-on-load, and next-remaining should the active session disappear.
+  const idsKey = wsSessions.map((s) => s.id).join(",");
   useEffect(() => {
-    if (sessionId !== undefined) void useSessions.getState().hydrate(sessionId);
-  }, [sessionId]);
+    const ids = idsKey ? idsKey.split(",").map(Number) : [];
+    useSessions.getState().reconcileActive(workspace.id, ids);
+  }, [workspace.id, idsKey]);
+
+  const activeId = activeByWorkspace[workspace.id];
+  const active = activeId !== undefined ? sessions[activeId] : undefined;
+  const buffer = active ? buffers[active.id] : undefined;
+  const state = active?.state;
+
+  const startAgent = async (agent: string): Promise<void> => {
+    const session = await startSession(workspace.id, agent);
+    const store = useSessions.getState();
+    store.setSessions([session]);
+    store.activateSession(workspace.id, session.id);
+  };
+
+  // Load prior events when switching to a session whose buffer isn't populated
+  // yet. Live events continue to arrive via the daemon push stream.
+  const activeSessionId = active?.id;
+  useEffect(() => {
+    if (activeSessionId !== undefined) {
+      void useSessions.getState().hydrate(activeSessionId);
+    }
+  }, [activeSessionId]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -120,11 +144,11 @@ export function WorkspaceView({
         </span>
         {state ? <StatusDot state={state} withLabel /> : null}
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          {session && state === "running" ? (
+          {active && state === "running" ? (
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => void interruptSession(session.id)}
+              onClick={() => void interruptSession(active.id)}
             >
               Interrupt
             </Button>
@@ -139,26 +163,38 @@ export function WorkspaceView({
         </div>
       </header>
 
-      {session && state ? (
-        session.adapter === "pty" ? (
+      {wsSessions.length > 0 ? (
+        <SessionTabs
+          sessions={wsSessions}
+          activeId={activeId}
+          onSelect={(id) =>
+            useSessions.getState().activateSession(workspace.id, id)
+          }
+          onStart={(agent) => void startAgent(agent)}
+        />
+      ) : null}
+
+      {active && state ? (
+        active.adapter === "pty" ? (
           <TerminalPane
-            key={session.id}
-            sessionId={session.id}
+            key={active.id}
+            sessionId={active.id}
             events={buffer?.events ?? []}
           />
         ) : (
           <>
-            <Transcript events={buffer?.events ?? []} />
+            <Transcript key={active.id} events={buffer?.events ?? []} />
             <Composer
-              agent={session.agent}
+              key={active.id}
+              agent={active.agent}
               state={state}
-              onSend={(text) => void sendToSession(session.id, text)}
-              onInterrupt={() => void interruptSession(session.id)}
+              onSend={(text) => void sendToSession(active.id, text)}
+              onInterrupt={() => void interruptSession(active.id)}
             />
           </>
         )
       ) : (
-        <StartBlock workspace={workspace} />
+        <StartBlock onStart={startAgent} />
       )}
     </div>
   );
