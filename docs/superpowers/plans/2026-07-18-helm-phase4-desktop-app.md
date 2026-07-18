@@ -1068,6 +1068,8 @@ git commit -m "feat(app): add session tabs with shell terminal support"
   - Tabs: unread indicator — an inactive tab whose session receives new events shows a small `--accent` dot next to its StatusDot (cleared when the tab is activated); pure helper + vitest case. (Split panes — multiple sessions visible at once, per the user's Superset reference — are Plan 5's headline, NOT this phase.)
   - Escape precedence, once and for all: Composer's Escape-to-interrupt must defer to ANY open overlay — `[role="dialog"]` AND `[role="menu"]` (the new-tab popover currently collides); extract a shared `overlayOpen()` helper so future overlays inherit the rule. Popover gets focus restore to its trigger on close.
   - Keyboard handler hygiene: `useCallback` the ⌘1-9/⌘T handlers (currently re-subscribed every render).
+  - Engine: `create_workspace` rejects empty/whitespace-only names with `CoreError::Setup("workspace name cannot be empty")` + one test (raw-RPC clients can currently seed nameless workspaces — surfaced as phantom sidebar rows).
+  - Cleanup: remove the now-dead `workspace.diff_stat` RPC arm + `Engine::workspace_diff_stat` (frontend derives totals from `changed_files`) and their tests.
   - Window: `titleBarStyle: Overlay` verified — sidebar top strip drags the window; no dead zones.
   - Keyboard: ⌘N new workspace, ⌘Enter send, ⎋ interrupt (when running) — all registered via one `useHotkeys` hook (plain keydown listener util, no dep).
   - Empty/edge states: daemon down → banner + disabled composer with explanatory hint; session `errored` → red status divider in transcript with the state label; workspace archive confirm dialog ("Type the workspace name to confirm" NOT required — simple confirm with danger Button).
