@@ -30,13 +30,20 @@ async fn daemon_status(state: tauri::State<'_, AppState>) -> Result<String, Stri
 
 async fn connect_loop(handle: tauri::AppHandle) {
     let sock = daemon::socket_path();
+    // Only emit `helm://daemon` on state transitions. `None` means no state has
+    // been reported yet; the first failed connect still emits one "down" so the
+    // UI banner shows, but subsequent retries stay quiet until the state flips.
+    let mut last: Option<&str> = None;
     loop {
         if daemon::ensure_daemon(&sock).await.is_ok() {
             if let Ok((client, mut pushes)) = DaemonClient::connect(&sock).await {
                 let subscribed = client.call("events.subscribe", Value::Null).await.is_ok();
                 if subscribed {
                     *handle.state::<AppState>().client.write().await = Some(client);
-                    let _ = handle.emit("helm://daemon", "up");
+                    if last != Some("up") {
+                        let _ = handle.emit("helm://daemon", "up");
+                        last = Some("up");
+                    }
                     while let Some(event) = pushes.recv().await {
                         let _ = handle.emit("helm://event", event);
                     }
@@ -44,7 +51,10 @@ async fn connect_loop(handle: tauri::AppHandle) {
             }
         }
         *handle.state::<AppState>().client.write().await = None;
-        let _ = handle.emit("helm://daemon", "down");
+        if last != Some("down") {
+            let _ = handle.emit("helm://daemon", "down");
+            last = Some("down");
+        }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
 }
