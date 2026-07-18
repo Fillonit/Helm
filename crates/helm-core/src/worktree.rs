@@ -47,41 +47,6 @@ impl WorktreeManager {
         Ok(())
     }
 
-    pub async fn diff_stat(
-        &self,
-        worktree_path: &Path,
-        base_branch: &str,
-    ) -> Result<(u32, u32), CoreError> {
-        let range = format!("{base_branch}...HEAD");
-        let committed = git::run(worktree_path, &["diff", "--numstat", &range]).await?;
-        let uncommitted = git::run(worktree_path, &["diff", "--numstat", "HEAD"]).await?;
-        // Untracked files: count their lines as additions.
-        let untracked = git::run(
-            worktree_path,
-            &["ls-files", "--others", "--exclude-standard"],
-        )
-        .await?;
-
-        let (mut add, mut del) = (0u32, 0u32);
-        for line in committed.lines().chain(uncommitted.lines()) {
-            let mut parts = line.split_whitespace();
-            add += parts
-                .next()
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
-            del += parts
-                .next()
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
-        }
-        for file in untracked.lines().filter(|l| !l.is_empty()) {
-            if let Ok(content) = std::fs::read_to_string(worktree_path.join(file)) {
-                add += content.lines().count() as u32;
-            }
-        }
-        Ok((add, del))
-    }
-
     /// Per-file changes for the review panel: the union of committed
     /// (`base...HEAD`), uncommitted (vs `HEAD`), and untracked files, merged per
     /// path with additions/deletions summed and ordered by path.
@@ -295,24 +260,6 @@ mod tests {
         std::fs::remove_file(wt.join("new.txt")).unwrap();
         mgr.remove(repo.path(), &wt).await.unwrap();
         assert!(!wt.exists());
-    }
-
-    #[tokio::test]
-    async fn diff_stat_counts_committed_and_uncommitted() {
-        let repo = temp_repo();
-        let root = tempfile::tempdir().unwrap();
-        let (mgr, wt) = make_worktree(&repo, &root).await;
-
-        std::fs::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
-        crate::git::run(&wt, &["add", "."]).await.unwrap();
-        crate::git::run(&wt, &["commit", "-m", "add a"])
-            .await
-            .unwrap();
-        std::fs::write(wt.join("b.txt"), "three\n").unwrap(); // uncommitted, untracked
-
-        let (add, del) = mgr.diff_stat(&wt, "main").await.unwrap();
-        assert_eq!(add, 3); // two committed lines + one untracked line
-        assert_eq!(del, 0);
     }
 
     #[tokio::test]

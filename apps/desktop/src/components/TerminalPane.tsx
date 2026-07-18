@@ -47,6 +47,11 @@ export function TerminalPane({
     const host = hostRef.current;
     if (!host) return;
 
+    // A fresh terminal has an empty buffer, so replay from scratch. Resetting
+    // here (not just on init) covers a StrictMode remount, where the refs
+    // survive but the xterm instance is recreated.
+    lastWrittenSeqRef.current = 0;
+
     const term = new Terminal({
       fontFamily: token("--font-mono"),
       fontSize: 12.5,

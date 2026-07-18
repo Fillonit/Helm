@@ -46,7 +46,8 @@ export type SessionEvent =
       cost_usd: number;
     }
   | { type: "status"; state: SessionState }
-  | { type: "pty_output"; data_base64: string };
+  | { type: "pty_output"; data_base64: string }
+  | { type: "permission_request"; request_id: string; description: string };
 
 export interface EventEnvelope {
   session_id: number;

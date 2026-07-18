@@ -93,6 +93,9 @@ export function pairToolEvents(events: EventEnvelope[]): TranscriptItem[] {
       }
       case "pty_output":
         break;
+      case "permission_request":
+        // Surfaced via the session state/needs-input UI, not the transcript.
+        break;
     }
   }
 
