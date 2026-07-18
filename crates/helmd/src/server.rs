@@ -1,0 +1,288 @@
+use helm_core::{CoreError, Engine};
+use helm_protocol::*;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc;
+
+pub async fn serve(engine: Arc<Engine>, listener: UnixListener) -> anyhow::Result<()> {
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let engine = engine.clone();
+        tokio::spawn(async move {
+            let _ = handle_connection(engine, stream).await;
+        });
+    }
+}
+
+async fn handle_connection(engine: Arc<Engine>, stream: UnixStream) -> anyhow::Result<()> {
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+
+    // All outbound lines (responses + event pushes) go through one channel so
+    // concurrent writers never interleave partial lines.
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        while let Some(line) = out_rx.recv().await {
+            if write_half
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).await? == 0 {
+            break; // client disconnected
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response = match serde_json::from_str::<RpcRequest>(&line) {
+            Ok(req) => {
+                let id = req.id;
+                if req.method == "events.subscribe" {
+                    // Special-cased so the outbound order is guaranteed:
+                    // response first, then backlog pushes, then live pushes.
+                    subscribe_and_respond(engine.clone(), out_tx.clone(), &req);
+                    continue;
+                }
+                match dispatch(&engine, &req).await {
+                    Ok(result) => RpcResponse {
+                        id,
+                        result: Some(result),
+                        error: None,
+                    },
+                    Err(err) => RpcResponse {
+                        id,
+                        result: None,
+                        error: Some(err),
+                    },
+                }
+            }
+            Err(_) => RpcResponse {
+                id: 0,
+                result: None,
+                error: Some(RpcError {
+                    code: ERR_INVALID_REQUEST,
+                    message: "invalid json".into(),
+                }),
+            },
+        };
+        out_tx.send(serde_json::to_string(&response)?)?;
+    }
+    drop(out_tx);
+    let _ = writer.await;
+    Ok(())
+}
+
+fn subscribe_and_respond(
+    engine: Arc<Engine>,
+    out_tx: mpsc::UnboundedSender<String>,
+    req: &RpcRequest,
+) {
+    let send_error = |err: RpcError| {
+        let resp = RpcResponse {
+            id: req.id,
+            result: None,
+            error: Some(err),
+        };
+        let _ = out_tx.send(serde_json::to_string(&resp).unwrap());
+    };
+
+    // A present-but-malformed param is rejected rather than silently coerced
+    // (a bad `session_id` would otherwise become an UNFILTERED subscription).
+    let session_filter = match optional_field_i64(&req.params, "session_id") {
+        Ok(v) => v,
+        Err(err) => return send_error(err),
+    };
+    let after_seq = match optional_field_i64(&req.params, "after_seq") {
+        Ok(v) => v.unwrap_or(0),
+        Err(err) => return send_error(err),
+    };
+
+    // Subscribe BEFORE reading the backlog so no event falls in the gap;
+    // seq dedupe below handles any overlap.
+    let mut rx = engine.subscribe();
+
+    let backlog = match session_filter {
+        Some(sid) => match engine.events_since(sid, after_seq) {
+            Ok(events) => events,
+            Err(e) => return send_error(engine_err(e)),
+        },
+        None => Vec::new(),
+    };
+
+    // 1. Response line.
+    let resp = RpcResponse {
+        id: req.id,
+        result: Some(json!({ "subscribed": true })),
+        error: None,
+    };
+    let _ = out_tx.send(serde_json::to_string(&resp).unwrap());
+    // 2. Backlog pushes.
+    let mut last_seq: i64 = backlog.last().map(|e| e.seq).unwrap_or(after_seq);
+    for env in &backlog {
+        let _ = push(&out_tx, env);
+    }
+    // 3. Live pushes.
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(env) => {
+                    if let Some(sid) = session_filter {
+                        if env.session_id != sid || env.seq <= last_seq {
+                            continue;
+                        }
+                        last_seq = env.seq;
+                    }
+                    if push(&out_tx, &env).is_err() {
+                        break; // client gone
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if let Some(sid) = session_filter {
+                        if let Ok(missed) = engine.events_since(sid, last_seq) {
+                            for env in missed {
+                                last_seq = env.seq;
+                                if push(&out_tx, &env).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+fn push(out_tx: &mpsc::UnboundedSender<String>, env: &EventEnvelope) -> Result<(), ()> {
+    let msg = serde_json::to_string(&EventPush { event: env.clone() }).map_err(|_| ())?;
+    out_tx.send(msg).map_err(|_| ())
+}
+
+fn engine_err(e: CoreError) -> RpcError {
+    RpcError {
+        code: ERR_ENGINE,
+        message: e.to_string(),
+    }
+}
+
+fn bad_params(msg: &str) -> RpcError {
+    RpcError {
+        code: ERR_INVALID_PARAMS,
+        message: msg.into(),
+    }
+}
+
+fn field_i64(params: &Value, key: &str) -> Result<i64, RpcError> {
+    params[key]
+        .as_i64()
+        .ok_or_else(|| bad_params(&format!("missing integer field `{key}`")))
+}
+
+/// Optional integer param: an absent (or null) field yields `None`, but a field
+/// that is present with a non-integer value is an error rather than a silent
+/// coercion to the default.
+fn optional_field_i64(params: &Value, key: &str) -> Result<Option<i64>, RpcError> {
+    match &params[key] {
+        Value::Null => Ok(None),
+        v => v
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| bad_params(&format!("field `{key}` must be an integer"))),
+    }
+}
+
+fn field_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, RpcError> {
+    params[key]
+        .as_str()
+        .ok_or_else(|| bad_params(&format!("missing string field `{key}`")))
+}
+
+async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcError> {
+    let p = &req.params;
+    match req.method.as_str() {
+        "ping" => Ok(json!("pong")),
+        "version" => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
+        "project.create" => {
+            let project = engine
+                .create_project(
+                    field_str(p, "name")?,
+                    field_str(p, "repo_path")?,
+                    field_str(p, "base_branch")?,
+                    p["setup_script"].as_str(),
+                )
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(project).unwrap())
+        }
+        "project.list" => {
+            Ok(serde_json::to_value(engine.list_projects().map_err(engine_err)?).unwrap())
+        }
+        "workspace.create" => {
+            let workspace = engine
+                .create_workspace(field_i64(p, "project_id")?, field_str(p, "name")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(workspace).unwrap())
+        }
+        "workspace.list" => {
+            let list = engine
+                .list_workspaces(field_i64(p, "project_id")?)
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(list).unwrap())
+        }
+        "workspace.archive" => {
+            engine
+                .archive_workspace(field_i64(p, "workspace_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
+        "workspace.diff_stat" => {
+            let (additions, deletions) = engine
+                .workspace_diff_stat(field_i64(p, "workspace_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(json!({ "additions": additions, "deletions": deletions }))
+        }
+        "session.create" => {
+            let adapter: AdapterMode = serde_json::from_value(p["adapter"].clone())
+                .map_err(|_| bad_params("adapter must be \"structured\" or \"pty\""))?;
+            let session = engine
+                .create_session(
+                    field_i64(p, "workspace_id")?,
+                    field_str(p, "agent")?,
+                    adapter,
+                )
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(session).unwrap())
+        }
+        "session.list" => {
+            let list = engine
+                .list_sessions(field_i64(p, "workspace_id")?)
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(list).unwrap())
+        }
+        "session.events" => {
+            let after_seq = optional_field_i64(p, "after_seq")?.unwrap_or(0);
+            let events = engine
+                .events_since(field_i64(p, "session_id")?, after_seq)
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(events).unwrap())
+        }
+        // events.subscribe is handled in handle_connection (Task 12), never here.
+        _ => Err(RpcError {
+            code: ERR_METHOD_NOT_FOUND,
+            message: format!("unknown method `{}`", req.method),
+        }),
+    }
+}

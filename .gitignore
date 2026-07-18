@@ -11,3 +11,4 @@ dist/
 
 # Rust
 target/
+.superpowers/
