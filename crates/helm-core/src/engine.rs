@@ -119,6 +119,14 @@ impl Engine {
     pub fn subscribe(&self) -> broadcast::Receiver<EventEnvelope> {
         self.bus.subscribe()
     }
+
+    pub fn set_session_state(
+        &self,
+        session_id: i64,
+        state: helm_protocol::SessionState,
+    ) -> Result<(), CoreError> {
+        self.store.set_session_state(session_id, state)
+    }
 }
 
 async fn run_setup_script(worktree: &Path, script: &str) -> Result<(), CoreError> {
