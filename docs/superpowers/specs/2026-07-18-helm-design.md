@@ -1,7 +1,7 @@
 # Helm — Design Document
 
 **Date:** 2026-07-18
-**Status:** Approved (pending competitor-research appendix)
+**Status:** Approved
 
 ## What is Helm
 
@@ -9,9 +9,11 @@ Helm is a desktop agentic IDE orchestrator: a native app for running, monitoring
 
 **Positioning (phased wedge):**
 1. **Speed and native feel** — Tauri/Rust where competitors are Electron: instant startup, low memory, smooth with 20+ live sessions.
-2. **True multi-CLI parity** — agents are first-class citizens behind one adapter interface, not Claude-first with bolt-ons.
-3. **Batteries-included utils** — diff review, terminals, cost tracking, checkpoints, notifications in one tool.
-4. **Persistent engine** — a daemon owns sessions, so agents keep running when the app is closed. Launch headline: "close Helm, your agents keep working."
+2. **True multi-CLI parity with structured depth** — every shipped orchestrator (Superset, Emdash, Conductor) wraps PTYs only; none parses stream-json or uses agent SDKs. Helm's hybrid adapters give structured tool-call cards, inline permission prompts, per-hunk review, and real cost data that PTY-only competitors cannot render — while the PTY fallback keeps universal CLI compatibility.
+3. **Batteries-included utils** — diff review, terminals, cost tracking (no major competitor has a cost HUD), checkpoints, notifications in one tool.
+4. **Persistent engine** — `helmd` owns full orchestration state, not just terminal scrollback (Superset's daemon persists terminals; ours persists structured sessions, resume tokens, and events) and exposes a protocol future CLI/TUI/mobile clients speak.
+
+**North star from competitor research:** review — not execution — is the bottleneck when running many agents. Every UX decision optimizes time-to-reviewed-and-merged, not number of parallel sessions.
 
 **Product decisions:**
 - Real product for others; closed source; free beta, pricing later.
@@ -76,6 +78,10 @@ Adapters normalize output into one `SessionEvent` enum: `Message`, `ToolCall`, `
 
 **New-workspace flow:** one keystroke → name → branch from base → worktree created → session starts with initial prompt.
 
+**Worktree friction (the category's #1 complaint):** per-project **setup scripts** run automatically on workspace creation (install deps, copy `.env`, seed DB — like Superset/Conductor's setup hooks) and **pre-warmed worktrees** (Emdash-style: keep one worktree pre-created per project so new-workspace start is sub-second).
+
+**Trust posture:** no yolo/skip-permissions defaults; auto-allow is explicit per-project opt-in. Telemetry opt-in only. Least-privilege GitHub scopes via `gh`.
+
 ## Data model (SQLite, owned by helmd)
 
 - `projects` (repo path, base branch, settings)
@@ -108,10 +114,41 @@ The daemon never dies from an agent failure — each session is an isolated task
 
 ## Phases
 
-- **Phase 1 (MVP, dogfood daily):** core loop — projects, worktree workspaces, Claude Code + Codex structured sessions, PTY fallback, diff review panel, commit/PR — **plus** board view, cost HUD, notifications, checkpoints. macOS only.
-- **Phase 2:** Gemini CLI structured adapter, MCP manager, review-comments-to-prompt polish, Linux.
+- **Phase 1 (MVP, dogfood daily):** core loop — projects, worktree workspaces (setup scripts + pre-warm), Claude Code + Codex structured sessions, PTY fallback, diff review panel, commit/PR — **plus** board view, cost HUD, notifications, checkpoints. macOS only.
+- **Phase 2:** Gemini CLI structured adapter, MCP manager, review-comments-to-prompt polish, in-app dev-server preview with port detection, Linux.
 - **Phase 3:** remote/mobile client on the daemon protocol, team features, Windows, pricing.
 
-## Competitor analysis
+## Competitor analysis (July 2026)
 
-*(Appendix pending — two research agents are compiling reports on Superset, Emdash, Conductor, Crystal, Vibe Kanban, Claude Squad, Sculptor, et al. Findings will be appended here.)*
+### Direct competitors
+
+| | Superset | Emdash | Conductor | Sculptor |
+|---|---|---|---|---|
+| Stack | Electron + React | Electron + TS | macOS app (closed) | Electron + Python/TS |
+| License | Source-available (ELv2) | Apache 2.0 | Closed | MIT preview |
+| Platforms | macOS only | mac/Win/Linux | macOS (Apple Silicon only) | mac + Linux |
+| Price | Free + $20/mo Pro | Free (YC W26) | Free (YC S24, $22M A) | Free beta |
+| Agents | ~12 via PTY | ~22–25 via PTY | 4 (Claude, Codex, Cursor, OpenCode) | Claude-first + Codex |
+| CLI handling | PTY + persistent terminal daemon | PTY, explicitly no SDK/JSON | PTY | Docker container per agent |
+| Standout | Terminal daemon, port forwarding, automations, remote workspaces (Pro) | Provider + issue-tracker breadth, SSH remote, cross-platform | Polish, Checks tab (CI/deploys pre-merge), Linear | Container isolation + Pairing Mode (live sync to local repo) |
+
+**Critical shared fact:** all of them wrap PTYs around native CLIs. None parses stream-json, uses the Claude Agent SDK, or renders structured tool calls/costs/permissions. Their UIs are terminals with chrome. Helm's structured adapters are the wedge.
+
+Superset's terminal daemon (nd-JSON over Unix sockets, persistent scrollback, data stream decoupled from RPC for backpressure) validates helmd's architecture — and its 5MB append-only scrollback cap and stream/RPC decoupling are lessons to copy.
+
+### Adjacent landscape
+
+- **TUI orchestrators:** Claude Squad (Go+tmux+worktrees, ~8k stars, no Windows, sessions don't survive restarts), CCManager (8 CLIs, state detection). Lightweight but no review UX.
+- **Kanban:** Vibe Kanban (27k stars, Rust backend — sunsetting Apr 2026, no business model), Cline Kanban (maintained heir: card = worktree + dependency chains between cards).
+- **Remote/mobile:** Omnara (cross-device incl. Watch; went closed-source, rewrote on Claude Agent SDK), Terragon (dead Feb 2026), Cursor Cloud Agents (VM-based, expensive, ecosystem-locked).
+
+### Category lessons
+
+1. **The graveyard is real:** Terragon dead, Vibe Kanban sunsetting, Crystal deprecated, Omnara closed-sourced — all free BYO-subscription tools without a business model. Validates closed-source + planned pricing; survivors are funded (Conductor) or monetized (Superset Pro).
+2. **Worktree friction is the #1 practical complaint** — dep reinstalls, no dev server per workspace. Addressed in v1 (setup scripts, pre-warm) and phase 2 (port-detecting preview). Sculptor's Pairing Mode (container work syncing into the local repo live) is the most-praised answer; worth studying for a later phase.
+3. **Review is the bottleneck, not execution.** Parallelism is solved; reviewing N agents' output is not. Vibe Kanban's inline-diff-comments-to-agent set the bar. This is Helm's north star.
+4. **Trust failures recur:** yolo-mode defaults, silent analytics, over-broad GitHub scopes each triggered backlash. Helm ships least-privilege defaults, opt-in telemetry.
+5. **Unsolved open problem:** semantic/logical merge conflicts across parallel agents (file isolation doesn't prevent logically conflicting changes). Nobody has this; potential future differentiator.
+6. **Scale limits observed elsewhere:** Emdash UI degrades at ~78 tasks; Vibe Kanban slows past ~4 concurrent. Helm's Rust daemon + virtualized UI should make "20 smooth sessions" a demoable benchmark.
+
+*(Full research reports with sources: Superset/Emdash deep-dive and landscape survey, July 2026 — see docs/research/.)*
