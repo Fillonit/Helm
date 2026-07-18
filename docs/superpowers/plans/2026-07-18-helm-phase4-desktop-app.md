@@ -997,6 +997,37 @@ git commit -m "feat(app): add xterm pty pane and raw-byte send path"
 
 ---
 
+### Task 7b: Session tabs — many sessions per workspace
+
+**Files:**
+- Create: `apps/desktop/src/components/SessionTabs.tsx`
+- Modify: `apps/desktop/src/components/WorkspaceView.tsx`, `apps/desktop/src/stores/workspaces.ts` (or sessions store — implementer's call, one owner), `crates/helm-core/src/config.rs` (+ its tests)
+- Test: extend `apps/desktop/src/stores/sessions.test.ts` (selection reducer), `crates/helm-core/src/config.rs` tests
+
+**Interfaces:**
+- Consumes: everything from Tasks 4–7.
+- Produces (the Superset-style model — one worktree, unlimited tabs):
+  - **Engine:** `HelmConfig::default()` gains a third builtin: `AgentDef { name: "shell", command: $SHELL-or-"zsh", args: ["-l"], adapter: Pty }` — resolve `$SHELL` at config load (`std::env::var("SHELL")`). Update `missing_file_yields_defaults` to assert it. A "Terminal" tab is simply `session.start(workspace_id, "shell")`.
+  - **Tab strip** in `WorkspaceView`, replacing the single-session assumption: 32px row under the header, above the session body. Each open session = one tab: 13px label (agent name), 14px lucide icon by kind (`MessageSquare` structured / `Terminal` pty), `StatusDot` (no label — the dot is enough at tab size), max-width 160px with truncation. Active tab: `--text` label + 2px `--accent` underline (inactive: `--text-secondary`, hover `--text`). Tabs button-role with `aria-selected`, keyboard: ⌘1-9 selects tab N, ⌘T opens the new-tab menu.
+  - **New-tab menu** (the `Plus` at the strip's right edge): popover (raised surface, border, shadow, 150ms scale+fade) listing `Claude` (structured), `Codex` (structured), `Terminal` (shell pty) — each row: icon + name + 11px faint description ("stream-json agent" / "your shell in this worktree"). Selecting calls `startSession(workspaceId, agent)` and activates the new tab when the session lands in the store.
+  - **Selection state:** `activeSessionByWorkspace: Record<number, number>` with a pure exported reducer (`selectSession`, auto-select rules: newest session on create, first on load, next-remaining if active disappears) — vitest the reducer (3 cases).
+  - **Body:** the active tab renders `Transcript`+`Composer` (structured) or `TerminalPane` (pty), keyed by session id so per-session scroll/stagger state resets cleanly. Inactive sessions keep streaming into their store buffers (already true — events are global); their tab dots update live.
+  - **Sidebar dot** now reflects the "most attention-worthy" session across the workspace's sessions (priority: errored > waiting_for_input > needs_review > running > others) — pure helper + 2 vitest cases.
+- The workspace header's Interrupt button moves into per-tab context: it interrupts the ACTIVE session only.
+
+- [ ] **Step 1: Engine `shell` builtin (TDD)** — config.rs default + test assert (`cargo test -p helm-core config`), clippy clean.
+- [ ] **Step 2: Selection reducer + sidebar-priority helper (TDD)** — vitest cases first, then implement.
+- [ ] **Step 3: Tab strip + new-tab menu + body switching** per the Interfaces spec.
+- [ ] **Step 4: Verify** — `pnpm test && pnpm build && cargo test --workspace` green. Manual smoke: one workspace with a Claude tab + a Terminal tab + a second Claude tab, all live simultaneously; ⌘1/⌘2 switching; sidebar dot shows the priority state. Screenshot to `.superpowers/sdd/task-7b-smoke.png`.
+- [ ] **Step 5: Commit**
+
+```bash
+git add apps/desktop/ crates/helm-core/
+git commit -m "feat(app): add session tabs with shell terminal support"
+```
+
+---
+
 ### Task 8: Polish pass + verification + docs
 
 **Files:**
