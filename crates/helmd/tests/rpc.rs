@@ -324,3 +324,60 @@ async fn subscribe_catches_up_from_nonzero_after_seq() {
     emit("four");
     assert_eq!(read_push_seq(&mut c).await, 4);
 }
+
+#[tokio::test]
+async fn abrupt_disconnect_of_subscriber_does_not_wedge_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = temp_repo();
+    let engine =
+        Arc::new(helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt")).unwrap());
+    let sock = dir.path().join("helmd.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    tokio::spawn(helmd::server::serve(engine.clone(), listener));
+
+    let p = engine
+        .create_project("demo", &repo.path().to_string_lossy(), "main", None)
+        .unwrap();
+    let w = engine.create_workspace(p.id, "leak").await.unwrap();
+    let s = engine
+        .create_session(w.id, "x", helm_protocol::AdapterMode::Pty)
+        .unwrap();
+
+    // Subscribe, then drop the connection without reading anything more.
+    {
+        let mut c = BufReader::new(UnixStream::connect(&sock).await.unwrap());
+        let resp = call(
+            &mut c,
+            1,
+            "events.subscribe",
+            serde_json::json!({"session_id": s.id, "after_seq": 0}),
+        )
+        .await;
+        assert_eq!(resp.result.unwrap()["subscribed"], true);
+    } // dropped here
+
+    // Give the server a beat to notice, then emit with NO subscribers reading.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    engine
+        .emit(
+            s.id,
+            helm_protocol::SessionEvent::Message {
+                role: "user".into(),
+                text: "after".into(),
+            },
+        )
+        .unwrap();
+
+    // Server must still serve fresh connections correctly.
+    let mut c2 = BufReader::new(UnixStream::connect(&sock).await.unwrap());
+    let pong = call(&mut c2, 1, "ping", serde_json::Value::Null).await;
+    assert_eq!(pong.result.unwrap(), serde_json::json!("pong"));
+    let events = call(
+        &mut c2,
+        2,
+        "session.events",
+        serde_json::json!({"session_id": s.id, "after_seq": 0}),
+    )
+    .await;
+    assert_eq!(events.result.unwrap().as_array().unwrap().len(), 1);
+}
