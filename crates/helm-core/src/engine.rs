@@ -1,6 +1,7 @@
-use crate::{CoreError, EventBus, Store, WorktreeManager};
+use crate::{checkpoint, CoreError, EventBus, HelmConfig, Store, WorktreeManager};
 use helm_protocol::{
-    AdapterMode, EventEnvelope, Project, Session, SessionEvent, Workspace, WorkspaceStatus,
+    AdapterMode, Checkpoint, EventEnvelope, Project, Session, SessionEvent, SessionState,
+    UsageSummary, Workspace, WorkspaceStatus,
 };
 use std::path::{Path, PathBuf};
 use tokio::sync::broadcast;
@@ -10,15 +11,23 @@ pub struct Engine {
     bus: EventBus,
     worktrees: WorktreeManager,
     emit_lock: std::sync::Mutex<()>,
+    config: HelmConfig,
+    runtime: crate::runtime::Runtime,
 }
 
 impl Engine {
-    pub fn new(db_path: &Path, worktree_root: PathBuf) -> Result<Self, CoreError> {
+    pub fn new(
+        db_path: &Path,
+        worktree_root: PathBuf,
+        config: HelmConfig,
+    ) -> Result<Self, CoreError> {
         Ok(Engine {
             store: Store::open(db_path)?,
             bus: EventBus::new(),
             worktrees: WorktreeManager::new(worktree_root),
             emit_lock: std::sync::Mutex::new(()),
+            config,
+            runtime: crate::runtime::Runtime::new(),
         })
     }
 
@@ -103,6 +112,21 @@ impl Engine {
     /// The lock makes persist+publish atomic so bus order always matches seq order.
     pub fn emit(&self, session_id: i64, event: SessionEvent) -> Result<EventEnvelope, CoreError> {
         let _guard = self.emit_lock.lock().unwrap();
+        if let SessionEvent::Cost {
+            model,
+            input_tokens,
+            output_tokens,
+            cost_usd,
+        } = &event
+        {
+            self.store.insert_usage(
+                session_id,
+                model,
+                *input_tokens as i64,
+                *output_tokens as i64,
+                *cost_usd,
+            )?;
+        }
         let env = self.store.append_event(session_id, &event)?;
         self.bus.publish(env.clone());
         Ok(env)
@@ -126,6 +150,128 @@ impl Engine {
         state: helm_protocol::SessionState,
     ) -> Result<(), CoreError> {
         self.store.set_session_state(session_id, state)
+    }
+
+    pub async fn start_session(
+        self: &std::sync::Arc<Self>,
+        workspace_id: i64,
+        agent: &str,
+    ) -> Result<Session, CoreError> {
+        let def = self
+            .config
+            .agent(agent)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("agent {agent}")))?;
+        if def.adapter != AdapterMode::Pty {
+            return Err(CoreError::Setup(format!(
+                "structured adapters land in Plan 3; configure '{agent}' as pty"
+            )));
+        }
+        let workspace = self.store.get_workspace(workspace_id)?;
+        let session = self
+            .store
+            .create_session(workspace_id, agent, def.adapter)?;
+
+        // Subscribe BEFORE spawning so the watcher can never miss a terminal
+        // Status event from a process that exits instantly.
+        let mut rx = self.subscribe();
+
+        let tx = crate::adapters::pty::spawn(
+            self.clone(),
+            session.id,
+            std::path::PathBuf::from(&workspace.worktree_path),
+            def.command,
+            def.args,
+        )?;
+        self.runtime.register(session.id, tx).await;
+        self.store
+            .set_session_state(session.id, SessionState::Running)?;
+
+        // Watcher: upgrade Errored -> Interrupted when the exit was user-requested,
+        // and clean up the runtime handle on any terminal state.
+        let engine = self.clone();
+        let sid = session.id;
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(env) if env.session_id == sid => {
+                        if let SessionEvent::Status { state } = env.event {
+                            match state {
+                                SessionState::Errored => {
+                                    if engine.runtime.was_interrupted(sid).await {
+                                        let _ = engine.emit(
+                                            sid,
+                                            SessionEvent::Status {
+                                                state: SessionState::Interrupted,
+                                            },
+                                        );
+                                        let _ = engine
+                                            .store
+                                            .set_session_state(sid, SessionState::Interrupted);
+                                    }
+                                    engine.runtime.remove(sid).await;
+                                    break;
+                                }
+                                SessionState::Done | SessionState::Interrupted => {
+                                    engine.runtime.remove(sid).await;
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
+        Ok(session)
+    }
+
+    pub async fn send_to_session(&self, session_id: i64, text: &str) -> Result<(), CoreError> {
+        let tx = self
+            .runtime
+            .sender_for(session_id)
+            .await
+            .ok_or_else(|| CoreError::NotFound(format!("running session {session_id}")))?;
+        // Checkpoint before every turn — agent-agnostic safety net.
+        let session = self.store.get_session(session_id)?;
+        let workspace = self.store.get_workspace(session.workspace_id)?;
+        let sha = checkpoint::snapshot(Path::new(&workspace.worktree_path)).await?;
+        self.store
+            .create_checkpoint(workspace.id, &sha, "before turn")?;
+
+        tx.send(crate::adapters::AdapterMsg::Write(format!("{text}\n")))
+            .map_err(|_| CoreError::NotFound(format!("running session {session_id}")))?;
+        Ok(())
+    }
+
+    pub async fn interrupt_session(&self, session_id: i64) -> Result<(), CoreError> {
+        let tx = self
+            .runtime
+            .sender_for(session_id)
+            .await
+            .ok_or_else(|| CoreError::NotFound(format!("running session {session_id}")))?;
+        self.runtime.mark_interrupted(session_id).await;
+        tx.send(crate::adapters::AdapterMsg::Interrupt)
+            .map_err(|_| CoreError::NotFound(format!("running session {session_id}")))?;
+        Ok(())
+    }
+
+    pub async fn checkpoints(&self, workspace_id: i64) -> Result<Vec<Checkpoint>, CoreError> {
+        self.store.list_checkpoints(workspace_id)
+    }
+
+    pub async fn restore_checkpoint(&self, checkpoint_id: i64) -> Result<(), CoreError> {
+        let cp = self.store.get_checkpoint(checkpoint_id)?;
+        let workspace = self.store.get_workspace(cp.workspace_id)?;
+        checkpoint::restore(Path::new(&workspace.worktree_path), &cp.sha).await
+    }
+
+    pub async fn usage(&self, workspace_id: Option<i64>) -> Result<UsageSummary, CoreError> {
+        self.store.usage_summary(workspace_id)
     }
 }
 
@@ -177,9 +323,35 @@ mod tests {
 
     fn temp_engine() -> (tempfile::TempDir, Engine) {
         let dir = tempfile::tempdir().unwrap();
-        let engine =
-            Engine::new(&dir.path().join("helm.db"), dir.path().join("worktrees")).unwrap();
+        let engine = Engine::new(
+            &dir.path().join("helm.db"),
+            dir.path().join("worktrees"),
+            crate::HelmConfig::default(),
+        )
+        .unwrap();
         (dir, engine)
+    }
+
+    fn temp_engine_with(config: crate::HelmConfig) -> (tempfile::TempDir, std::sync::Arc<Engine>) {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(
+            &dir.path().join("helm.db"),
+            dir.path().join("worktrees"),
+            config,
+        )
+        .unwrap();
+        (dir, std::sync::Arc::new(engine))
+    }
+
+    fn cat_config() -> crate::HelmConfig {
+        crate::HelmConfig {
+            agents: vec![crate::AgentDef {
+                name: "cat".into(),
+                command: "cat".into(),
+                args: vec![],
+                adapter: AdapterMode::Pty,
+            }],
+        }
     }
 
     #[tokio::test]
@@ -308,5 +480,172 @@ mod tests {
         std::fs::remove_file(wt.join("junk.txt")).unwrap();
         engine.archive_workspace(w.id).await.unwrap();
         assert!(!wt.exists());
+    }
+
+    #[tokio::test]
+    async fn start_send_checkpoint_and_done_lifecycle() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine_with(cat_config());
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "life").await.unwrap();
+
+        let session = engine.start_session(w.id, "cat").await.unwrap();
+        assert_eq!(session.agent, "cat");
+
+        engine
+            .send_to_session(session.id, "ping-pong")
+            .await
+            .unwrap();
+        // send created a checkpoint
+        let cps = engine.checkpoints(w.id).await.unwrap();
+        assert_eq!(cps.len(), 1);
+        assert_eq!(cps[0].reason, "before turn");
+
+        engine.send_to_session(session.id, "\u{4}").await.unwrap(); // EOF -> cat exits 0
+
+        // wait for Done
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let evs = engine.events_since(session.id, 0).unwrap();
+                if evs.iter().any(|e| {
+                    matches!(
+                        &e.event,
+                        SessionEvent::Status {
+                            state: SessionState::Done
+                        }
+                    )
+                }) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unknown_agent_is_not_found_and_structured_is_setup_error() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine_with(cat_config());
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "bad").await.unwrap();
+        assert!(matches!(
+            engine.start_session(w.id, "nope").await,
+            Err(CoreError::NotFound(_))
+        ));
+
+        let (_dir2, engine2) = temp_engine_with(crate::HelmConfig {
+            agents: vec![crate::AgentDef {
+                name: "claude".into(),
+                command: "claude".into(),
+                args: vec![],
+                adapter: AdapterMode::Structured,
+            }],
+        });
+        let p2 = engine2
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w2 = engine2.create_workspace(p2.id, "structured").await.unwrap();
+        assert!(matches!(
+            engine2.start_session(w2.id, "claude").await,
+            Err(CoreError::Setup(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn interrupt_upgrades_errored_to_interrupted() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine_with(crate::HelmConfig {
+            agents: vec![crate::AgentDef {
+                name: "sleeper".into(),
+                command: "sh".into(),
+                args: vec!["-c".into(), "sleep 300".into()],
+                adapter: AdapterMode::Pty,
+            }],
+        });
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "intr").await.unwrap();
+        let session = engine.start_session(w.id, "sleeper").await.unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        engine.interrupt_session(session.id).await.unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let evs = engine.events_since(session.id, 0).unwrap();
+                if evs.iter().any(|e| {
+                    matches!(
+                        &e.event,
+                        SessionEvent::Status {
+                            state: SessionState::Interrupted
+                        }
+                    )
+                }) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cost_events_record_usage() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine_with(cat_config());
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "usage").await.unwrap();
+        let s = engine
+            .create_session(w.id, "cat", AdapterMode::Pty)
+            .unwrap();
+
+        engine
+            .emit(
+                s.id,
+                SessionEvent::Cost {
+                    model: "claude-fable-5".into(),
+                    input_tokens: 100,
+                    output_tokens: 40,
+                    cost_usd: 0.12,
+                },
+            )
+            .unwrap();
+
+        let sum = engine.usage(Some(w.id)).await.unwrap();
+        assert_eq!((sum.input_tokens, sum.output_tokens), (100, 40));
+        assert!((sum.cost_usd - 0.12).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn restore_checkpoint_reverts_worktree_file() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine_with(cat_config());
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "restore").await.unwrap();
+        let wt = std::path::PathBuf::from(&w.worktree_path);
+        let session = engine.start_session(w.id, "cat").await.unwrap();
+
+        std::fs::write(wt.join("work.txt"), "good state\n").unwrap();
+        engine.send_to_session(session.id, "turn1").await.unwrap(); // checkpoint captures good state
+        std::fs::write(wt.join("work.txt"), "agent broke it\n").unwrap();
+
+        let cp = &engine.checkpoints(w.id).await.unwrap()[0];
+        engine.restore_checkpoint(cp.id).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(wt.join("work.txt")).unwrap(),
+            "good state\n"
+        );
     }
 }

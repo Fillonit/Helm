@@ -173,7 +173,14 @@ mod tests {
     ) {
         let repo = temp_repo();
         let dir = tempfile::tempdir().unwrap();
-        let engine = Arc::new(Engine::new(&dir.path().join("db"), dir.path().join("wt")).unwrap());
+        let engine = Arc::new(
+            Engine::new(
+                &dir.path().join("db"),
+                dir.path().join("wt"),
+                crate::HelmConfig::default(),
+            )
+            .unwrap(),
+        );
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();

@@ -7,6 +7,7 @@ pub mod config;
 pub mod engine;
 pub mod error;
 pub mod git;
+pub(crate) mod runtime;
 pub mod store;
 pub mod worktree;
 pub use adapters::AdapterMsg;

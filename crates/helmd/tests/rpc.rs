@@ -25,7 +25,12 @@ fn temp_repo() -> tempfile::TempDir {
 }
 
 async fn start_server(dir: &tempfile::TempDir) -> std::path::PathBuf {
-    let engine = helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt")).unwrap();
+    let engine = helm_core::Engine::new(
+        &dir.path().join("db"),
+        dir.path().join("wt"),
+        helm_core::HelmConfig::default(),
+    )
+    .unwrap();
     let sock = dir.path().join("helmd.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     tokio::spawn(helmd::server::serve(Arc::new(engine), listener));
@@ -113,8 +118,14 @@ async fn subscribe_delivers_backlog_then_live_events() {
     let repo = temp_repo();
 
     // Build engine directly so we can emit events server-side.
-    let engine =
-        Arc::new(helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt")).unwrap());
+    let engine = Arc::new(
+        helm_core::Engine::new(
+            &dir.path().join("db"),
+            dir.path().join("wt"),
+            helm_core::HelmConfig::default(),
+        )
+        .unwrap(),
+    );
     let sock = dir.path().join("helmd.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     tokio::spawn(helmd::server::serve(engine.clone(), listener));
@@ -224,8 +235,14 @@ async fn subscribe_rejects_non_integer_session_id() {
 async fn subscribe_dedupes_backlog_and_live_across_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let repo = temp_repo();
-    let engine =
-        Arc::new(helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt")).unwrap());
+    let engine = Arc::new(
+        helm_core::Engine::new(
+            &dir.path().join("db"),
+            dir.path().join("wt"),
+            helm_core::HelmConfig::default(),
+        )
+        .unwrap(),
+    );
     let sock = dir.path().join("helmd.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     tokio::spawn(helmd::server::serve(engine.clone(), listener));
@@ -275,8 +292,14 @@ async fn subscribe_dedupes_backlog_and_live_across_boundary() {
 async fn subscribe_catches_up_from_nonzero_after_seq() {
     let dir = tempfile::tempdir().unwrap();
     let repo = temp_repo();
-    let engine =
-        Arc::new(helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt")).unwrap());
+    let engine = Arc::new(
+        helm_core::Engine::new(
+            &dir.path().join("db"),
+            dir.path().join("wt"),
+            helm_core::HelmConfig::default(),
+        )
+        .unwrap(),
+    );
     let sock = dir.path().join("helmd.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     tokio::spawn(helmd::server::serve(engine.clone(), listener));
@@ -329,8 +352,14 @@ async fn subscribe_catches_up_from_nonzero_after_seq() {
 async fn abrupt_disconnect_of_subscriber_does_not_wedge_server() {
     let dir = tempfile::tempdir().unwrap();
     let repo = temp_repo();
-    let engine =
-        Arc::new(helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt")).unwrap());
+    let engine = Arc::new(
+        helm_core::Engine::new(
+            &dir.path().join("db"),
+            dir.path().join("wt"),
+            helm_core::HelmConfig::default(),
+        )
+        .unwrap(),
+    );
     let sock = dir.path().join("helmd.sock");
     let listener = UnixListener::bind(&sock).unwrap();
     tokio::spawn(helmd::server::serve(engine.clone(), listener));

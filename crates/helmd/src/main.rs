@@ -20,9 +20,11 @@ async fn main() -> anyhow::Result<()> {
         std::fs::remove_file(&sock_path)?;
     }
 
+    let config = helm_core::HelmConfig::load(&data_dir.join("config.toml"))?;
     let engine = Arc::new(helm_core::Engine::new(
         &data_dir.join("helm.db"),
         data_dir.join("worktrees"),
+        config,
     )?);
     let listener = UnixListener::bind(&sock_path)?;
     eprintln!(

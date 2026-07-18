@@ -200,6 +200,19 @@ impl Store {
         })
     }
 
+    pub fn get_session(&self, id: i64) -> Result<Session, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, workspace_id, agent, adapter, state, resume_token FROM sessions WHERE id = ?1",
+            [id],
+            row_to_session,
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound(format!("session {id}")),
+            other => CoreError::Db(other),
+        })
+    }
+
     pub fn list_sessions(&self, workspace_id: i64) -> Result<Vec<Session>, CoreError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
