@@ -28,6 +28,57 @@ impl WorktreeManager {
         .await?;
         Ok(wt_path)
     }
+
+    pub async fn is_dirty(&self, worktree_path: &Path) -> Result<bool, CoreError> {
+        let out = git::run(worktree_path, &["status", "--porcelain"]).await?;
+        Ok(!out.is_empty())
+    }
+
+    pub async fn remove(&self, repo_path: &Path, worktree_path: &Path) -> Result<(), CoreError> {
+        if self.is_dirty(worktree_path).await? {
+            return Err(CoreError::DirtyWorktree(
+                worktree_path.to_string_lossy().to_string(),
+            ));
+        }
+        let wt_str = worktree_path.to_string_lossy();
+        git::run(repo_path, &["worktree", "remove", &wt_str]).await?;
+        Ok(())
+    }
+
+    pub async fn diff_stat(
+        &self,
+        worktree_path: &Path,
+        base_branch: &str,
+    ) -> Result<(u32, u32), CoreError> {
+        let range = format!("{base_branch}...HEAD");
+        let committed = git::run(worktree_path, &["diff", "--numstat", &range]).await?;
+        let uncommitted = git::run(worktree_path, &["diff", "--numstat", "HEAD"]).await?;
+        // Untracked files: count their lines as additions.
+        let untracked = git::run(
+            worktree_path,
+            &["ls-files", "--others", "--exclude-standard"],
+        )
+        .await?;
+
+        let (mut add, mut del) = (0u32, 0u32);
+        for line in committed.lines().chain(uncommitted.lines()) {
+            let mut parts = line.split_whitespace();
+            add += parts
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            del += parts
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+        }
+        for file in untracked.lines().filter(|l| !l.is_empty()) {
+            if let Ok(content) = std::fs::read_to_string(worktree_path.join(file)) {
+                add += content.lines().count() as u32;
+            }
+        }
+        Ok((add, del))
+    }
 }
 
 #[cfg(test)]
@@ -88,5 +139,50 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, crate::CoreError::Git(_)));
+    }
+
+    async fn make_worktree(
+        repo: &tempfile::TempDir,
+        root: &tempfile::TempDir,
+    ) -> (WorktreeManager, std::path::PathBuf) {
+        let mgr = WorktreeManager::new(root.path().to_path_buf());
+        let wt = mgr.create(repo.path(), "main", "helm/t").await.unwrap();
+        (mgr, wt)
+    }
+
+    #[tokio::test]
+    async fn dirty_detection_and_remove_refusal() {
+        let repo = temp_repo();
+        let root = tempfile::tempdir().unwrap();
+        let (mgr, wt) = make_worktree(&repo, &root).await;
+
+        assert!(!mgr.is_dirty(&wt).await.unwrap());
+        std::fs::write(wt.join("new.txt"), "x").unwrap();
+        assert!(mgr.is_dirty(&wt).await.unwrap());
+
+        let err = mgr.remove(repo.path(), &wt).await.unwrap_err();
+        assert!(matches!(err, crate::CoreError::DirtyWorktree(_)));
+
+        std::fs::remove_file(wt.join("new.txt")).unwrap();
+        mgr.remove(repo.path(), &wt).await.unwrap();
+        assert!(!wt.exists());
+    }
+
+    #[tokio::test]
+    async fn diff_stat_counts_committed_and_uncommitted() {
+        let repo = temp_repo();
+        let root = tempfile::tempdir().unwrap();
+        let (mgr, wt) = make_worktree(&repo, &root).await;
+
+        std::fs::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
+        crate::git::run(&wt, &["add", "."]).await.unwrap();
+        crate::git::run(&wt, &["commit", "-m", "add a"])
+            .await
+            .unwrap();
+        std::fs::write(wt.join("b.txt"), "three\n").unwrap(); // uncommitted, untracked
+
+        let (add, del) = mgr.diff_stat(&wt, "main").await.unwrap();
+        assert_eq!(add, 3); // two committed lines + one untracked line
+        assert_eq!(del, 0);
     }
 }
