@@ -3,6 +3,14 @@ name = "helmd"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+name = "helmd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "helmd"
+path = "src/main.rs"
+
 [dependencies]
 helm-protocol = { path = "../helm-protocol" }
 helm-core = { path = "../helm-core" }
