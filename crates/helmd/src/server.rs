@@ -87,8 +87,25 @@ fn subscribe_and_respond(
     out_tx: mpsc::UnboundedSender<String>,
     req: &RpcRequest,
 ) {
-    let session_filter = req.params["session_id"].as_i64();
-    let after_seq = req.params["after_seq"].as_i64().unwrap_or(0);
+    let send_error = |err: RpcError| {
+        let resp = RpcResponse {
+            id: req.id,
+            result: None,
+            error: Some(err),
+        };
+        let _ = out_tx.send(serde_json::to_string(&resp).unwrap());
+    };
+
+    // A present-but-malformed param is rejected rather than silently coerced
+    // (a bad `session_id` would otherwise become an UNFILTERED subscription).
+    let session_filter = match optional_field_i64(&req.params, "session_id") {
+        Ok(v) => v,
+        Err(err) => return send_error(err),
+    };
+    let after_seq = match optional_field_i64(&req.params, "after_seq") {
+        Ok(v) => v.unwrap_or(0),
+        Err(err) => return send_error(err),
+    };
 
     // Subscribe BEFORE reading the backlog so no event falls in the gap;
     // seq dedupe below handles any overlap.
@@ -97,15 +114,7 @@ fn subscribe_and_respond(
     let backlog = match session_filter {
         Some(sid) => match engine.events_since(sid, after_seq) {
             Ok(events) => events,
-            Err(e) => {
-                let resp = RpcResponse {
-                    id: req.id,
-                    result: None,
-                    error: Some(engine_err(e)),
-                };
-                let _ = out_tx.send(serde_json::to_string(&resp).unwrap());
-                return;
-            }
+            Err(e) => return send_error(engine_err(e)),
         },
         None => Vec::new(),
     };
@@ -180,6 +189,19 @@ fn field_i64(params: &Value, key: &str) -> Result<i64, RpcError> {
         .ok_or_else(|| bad_params(&format!("missing integer field `{key}`")))
 }
 
+/// Optional integer param: an absent (or null) field yields `None`, but a field
+/// that is present with a non-integer value is an error rather than a silent
+/// coercion to the default.
+fn optional_field_i64(params: &Value, key: &str) -> Result<Option<i64>, RpcError> {
+    match &params[key] {
+        Value::Null => Ok(None),
+        v => v
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| bad_params(&format!("field `{key}` must be an integer"))),
+    }
+}
+
 fn field_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, RpcError> {
     params[key]
         .as_str()
@@ -251,11 +273,9 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
             Ok(serde_json::to_value(list).unwrap())
         }
         "session.events" => {
+            let after_seq = optional_field_i64(p, "after_seq")?.unwrap_or(0);
             let events = engine
-                .events_since(
-                    field_i64(p, "session_id")?,
-                    p["after_seq"].as_i64().unwrap_or(0),
-                )
+                .events_since(field_i64(p, "session_id")?, after_seq)
                 .map_err(engine_err)?;
             Ok(serde_json::to_value(events).unwrap())
         }

@@ -192,6 +192,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_workspace_reports_setup_failure_but_keeps_workspace() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine();
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", Some("exit 7"))
+            .unwrap();
+
+        let result = engine.create_workspace(p.id, "feat-fail").await;
+        assert!(matches!(result, Err(CoreError::Setup(_))));
+
+        // Documented semantics: the workspace row and worktree are still
+        // created; the setup failure is reported but not rolled back.
+        let workspaces = engine.list_workspaces(p.id).unwrap();
+        assert_eq!(workspaces.len(), 1);
+        assert!(std::path::Path::new(&workspaces[0].worktree_path).exists());
+    }
+
+    #[tokio::test]
     async fn emit_persists_and_broadcasts() {
         let repo = temp_repo();
         let (_dir, engine) = temp_engine();
