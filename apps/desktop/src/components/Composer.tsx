@@ -40,10 +40,12 @@ export function Composer({
   useEffect(() => {
     if (!running) return;
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onInterrupt();
-      }
+      if (e.key !== "Escape") return;
+      // Let an open dialog consume Escape (to dismiss itself) before the
+      // running session treats it as an interrupt.
+      if (document.querySelector('[role="dialog"]')) return;
+      e.preventDefault();
+      onInterrupt();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
