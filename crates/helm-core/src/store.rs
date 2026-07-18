@@ -283,12 +283,20 @@ impl Store {
                 Ok((seq, payload))
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        // Rows are collected above (lock still held), but deserialization happens
+        // here: a single malformed payload must be skipped, never `expect`-panic
+        // while the conn MutexGuard is held (that would poison the store for the
+        // whole daemon).
         Ok(rows
             .into_iter()
-            .map(|(seq, payload)| EventEnvelope {
-                session_id,
-                seq,
-                event: serde_json::from_str(&payload).expect("stored event payload is valid json"),
+            .filter_map(|(seq, payload)| {
+                serde_json::from_str(&payload)
+                    .ok()
+                    .map(|event| EventEnvelope {
+                        session_id,
+                        seq,
+                        event,
+                    })
             })
             .collect())
     }
@@ -587,6 +595,50 @@ mod tests {
         let tail = store.events_since(s.id, 3).unwrap();
         assert_eq!(tail.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![4, 5]);
         assert_eq!(store.events_since(s.id, 0).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn events_since_skips_malformed_payload_without_panicking() {
+        // A malformed payload row (e.g. a schema change or a manual write) must
+        // not panic while the conn lock is held — that would poison the store.
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("helm.db");
+        let store = Store::open(&db_path).unwrap();
+        let pid = seeded(&store);
+        let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
+        let s = store
+            .create_session(w.id, "codex", AdapterMode::Structured)
+            .unwrap();
+
+        // Inject a garbage payload at seq 1 via a second connection to the same
+        // db file (the daemon's connection stays untouched).
+        let raw = Connection::open(&db_path).unwrap();
+        raw.execute(
+            "INSERT INTO events (session_id, seq, payload) VALUES (?1, 1, 'not json')",
+            [s.id],
+        )
+        .unwrap();
+        drop(raw);
+
+        // A valid event appended through the store gets seq 2.
+        let valid = store
+            .append_event(
+                s.id,
+                &SessionEvent::Message {
+                    role: "assistant".into(),
+                    text: "hello".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(valid.seq, 2);
+
+        // events_since returns only the valid event and does not panic.
+        let events = store.events_since(s.id, 0).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0], valid);
+
+        // The store is not poisoned: a subsequent call still works.
+        assert_eq!(store.list_sessions(w.id).unwrap().len(), 1);
     }
 
     #[test]
