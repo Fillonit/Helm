@@ -9,9 +9,14 @@ pub enum SessionEvent {
         text: String,
     },
     ToolCall {
+        id: String,
         name: String,
         input: serde_json::Value,
-        output: Option<String>,
+    },
+    ToolResult {
+        id: String,
+        output: String,
+        is_error: bool,
     },
     PermissionRequest {
         request_id: String,
@@ -54,19 +59,37 @@ mod tests {
     }
 
     #[test]
+    fn tool_call_and_result_round_trip() {
+        let call = SessionEvent::ToolCall {
+            id: "toolu_01".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({"command": "echo hi"}),
+        };
+        let v = serde_json::to_value(&call).unwrap();
+        assert_eq!(v["type"], "tool_call");
+        assert_eq!(v["id"], "toolu_01");
+        assert_eq!(serde_json::from_value::<SessionEvent>(v).unwrap(), call);
+
+        let result = SessionEvent::ToolResult {
+            id: "toolu_01".into(),
+            output: "hi".into(),
+            is_error: false,
+        };
+        let v = serde_json::to_value(&result).unwrap();
+        assert_eq!(v["type"], "tool_result");
+        assert_eq!(serde_json::from_value::<SessionEvent>(v).unwrap(), result);
+    }
+
+    #[test]
     fn envelope_round_trips() {
         let env = EventEnvelope {
             session_id: 7,
             seq: 42,
             event: SessionEvent::Status {
-                state: helm_protocol_session_state_running(),
+                state: crate::SessionState::Running,
             },
         };
         let json = serde_json::to_string(&env).unwrap();
         assert_eq!(serde_json::from_str::<EventEnvelope>(&json).unwrap(), env);
-    }
-
-    fn helm_protocol_session_state_running() -> crate::SessionState {
-        crate::SessionState::Running
     }
 }

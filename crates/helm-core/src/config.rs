@@ -24,7 +24,7 @@ impl Default for HelmConfig {
             name: name.into(),
             command: name.into(),
             args: Vec::new(),
-            adapter: AdapterMode::Pty,
+            adapter: AdapterMode::Structured,
         };
         HelmConfig {
             agents: vec![builtin("claude"), builtin("codex")],
@@ -68,7 +68,11 @@ mod tests {
         let cfg = HelmConfig::load(&dir.path().join("nope.toml")).unwrap();
         assert!(cfg.agent("claude").is_some());
         assert!(cfg.agent("codex").is_some());
-        assert_eq!(cfg.agent("claude").unwrap().adapter, AdapterMode::Pty);
+        assert_eq!(
+            cfg.agent("claude").unwrap().adapter,
+            AdapterMode::Structured
+        );
+        assert_eq!(cfg.agent("codex").unwrap().adapter, AdapterMode::Structured);
     }
 
     #[test]

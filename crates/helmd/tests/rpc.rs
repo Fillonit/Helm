@@ -579,3 +579,125 @@ async fn checkpoint_restore_over_socket() {
         "keep me\n"
     );
 }
+
+#[tokio::test]
+async fn structured_claude_session_over_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = temp_repo();
+
+    let script = dir.path().join("fake-claude.sh");
+    std::fs::write(&script, r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"sess-sock-1","model":"claude-fable-5"}'
+while read -r _line; do
+  echo '{"type":"assistant","message":{"model":"claude-fable-5","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo hi"}}],"usage":{"input_tokens":1,"output_tokens":1}}}'
+  echo '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"hi","is_error":false}]}}'
+  echo '{"type":"assistant","message":{"model":"claude-fable-5","content":[{"type":"text","text":"all done"}],"usage":{"input_tokens":1,"output_tokens":2}}}'
+  echo '{"type":"result","subtype":"success","result":"all done","total_cost_usd":0.02,"usage":{"input_tokens":2,"output_tokens":3},"session_id":"sess-sock-1"}'
+done
+"#).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let config = helm_core::HelmConfig {
+        agents: vec![helm_core::AgentDef {
+            name: "claude".into(),
+            command: script.to_string_lossy().to_string(),
+            args: vec![],
+            adapter: helm_protocol::AdapterMode::Structured,
+        }],
+    };
+    let engine = Arc::new(
+        helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt"), config).unwrap(),
+    );
+    let sock = dir.path().join("helmd.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    tokio::spawn(helmd::server::serve(engine.clone(), listener));
+    let mut c = BufReader::new(UnixStream::connect(&sock).await.unwrap());
+
+    let p = call(
+        &mut c,
+        1,
+        "project.create",
+        serde_json::json!({
+            "name": "demo", "repo_path": repo.path().to_string_lossy(), "base_branch": "main"
+        }),
+    )
+    .await;
+    let pid = p.result.unwrap()["id"].as_i64().unwrap();
+    let w = call(
+        &mut c,
+        2,
+        "workspace.create",
+        serde_json::json!({"project_id": pid, "name": "structured"}),
+    )
+    .await;
+    let wid = w.result.unwrap()["id"].as_i64().unwrap();
+    let s = call(
+        &mut c,
+        3,
+        "session.start",
+        serde_json::json!({"workspace_id": wid, "agent": "claude"}),
+    )
+    .await;
+    let sid = s.result.unwrap()["id"].as_i64().unwrap();
+
+    call(
+        &mut c,
+        4,
+        "session.send",
+        serde_json::json!({"session_id": sid, "text": "run it"}),
+    )
+    .await;
+
+    // poll until the full structured turn is in the log
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let events = loop {
+        let evs = call(
+            &mut c,
+            5,
+            "session.events",
+            serde_json::json!({"session_id": sid, "after_seq": 0}),
+        )
+        .await;
+        let arr = evs.result.unwrap();
+        let types: Vec<String> = arr
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["event"]["type"].as_str().unwrap_or("").to_string())
+            .collect();
+        if types.contains(&"tool_call".to_string())
+            && types.contains(&"tool_result".to_string())
+            && types.contains(&"cost".to_string())
+        {
+            break arr;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "structured events not seen; got {types:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    let arr = events.as_array().unwrap();
+    assert!(arr
+        .iter()
+        .any(|e| e["event"]["type"] == "message" && e["event"]["text"] == "all done"));
+    assert!(arr
+        .iter()
+        .any(|e| e["event"]["type"] == "tool_call" && e["event"]["name"] == "Bash"));
+
+    // usage recorded from the Cost event
+    let usage = call(
+        &mut c,
+        6,
+        "usage.summary",
+        serde_json::json!({"workspace_id": wid}),
+    )
+    .await;
+    let u = usage.result.unwrap();
+    assert_eq!(u["input_tokens"], 2);
+    assert_eq!(u["output_tokens"], 3);
+    assert!((u["cost_usd"].as_f64().unwrap() - 0.02).abs() < 1e-9);
+}

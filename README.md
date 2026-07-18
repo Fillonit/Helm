@@ -4,8 +4,8 @@ Fast agentic IDE orchestrator. Run many AI coding agents (Claude Code, Codex, an
 in parallel, each isolated in its own git worktree — with a persistent Rust daemon,
 event-sourced sessions, automatic checkpoints, and cost tracking.
 
-**Status:** pre-alpha. Engine + PTY sessions work; structured adapters and the
-desktop app are in progress.
+**Status:** pre-alpha. Engine, PTY sessions, and structured adapters (Claude Code
+stream-json, Codex exec --json) work; the desktop app is in progress.
 
 ## Architecture
 
@@ -67,7 +67,7 @@ then pushes new events as they happen.
 
 ## Agents
 
-Two PTY agents are built in — `claude` and `codex` — so if the CLI is on your `PATH`,
+Two agents are built in — `claude` and `codex` — so if the CLI is on your `PATH`,
 `session.start` with `"agent":"claude"` just works. Define additional agents in
 `~/.helm/config.toml`; a named entry overrides a built-in of the same name:
 
@@ -78,6 +78,20 @@ command = "aider"
 args = ["--no-auto-commits"]
 adapter = "pty"
 ```
+
+`claude` and `codex` default to structured mode — Helm parses their JSON streams
+into typed events (messages, tool calls/results, real token/cost usage) instead of
+scraping a terminal. Set `adapter = "pty"` on any agent to fall back to a plain
+terminal session.
+
+`session.interrupt` behaves differently per adapter, reflecting what each backend
+supports. In a **pty** session it writes ctrl-C to the terminal and the child
+decides what to do (it may exit, ending the session Interrupted). For **claude**
+structured sessions it kills the long-lived session process, so the session ends
+Interrupted — stream-json mode has no turn-abort control, so restart the session to
+keep going. For **codex** structured sessions it kills only the current turn's
+child; the session stays alive, records a `turn interrupted` system message in the
+transcript, and returns to WaitingForInput ready for the next turn.
 
 The quickstart above used a throwaway `cat` agent for a dependency-free demo:
 
