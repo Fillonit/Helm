@@ -1,0 +1,139 @@
+import { Plus } from "lucide-react";
+import type { ReactNode } from "react";
+import { StatusDot } from "./ui/StatusDot";
+import { useWorkspaces } from "../stores/workspaces";
+import { useSessions } from "../stores/sessions";
+import type { Session, Workspace } from "../lib/protocol";
+
+function IconButton({
+  label,
+  onClick,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  children: ReactNode;
+}): JSX.Element {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onClick}
+      className="flex size-6 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-raised hover:text-ink"
+    >
+      {children}
+    </button>
+  );
+}
+
+function latestSessionState(
+  sessions: Record<number, Session>,
+  workspaceId: number,
+): string {
+  let latest: Session | undefined;
+  for (const s of Object.values(sessions)) {
+    if (s.workspace_id !== workspaceId) continue;
+    if (!latest || s.id > latest.id) latest = s;
+  }
+  return latest?.state ?? "idle";
+}
+
+function WorkspaceRow({
+  workspace,
+  selected,
+  onSelect,
+}: {
+  workspace: Workspace;
+  selected: boolean;
+  onSelect: () => void;
+}): JSX.Element {
+  const sessions = useSessions((s) => s.sessions);
+  const diff = useWorkspaces((s) => s.diffStats[workspace.id]);
+  const state = latestSessionState(sessions, workspace.id);
+
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      aria-current={selected ? "true" : undefined}
+      className={`flex h-8 w-full items-center gap-2 px-3 text-left transition-colors ${
+        selected
+          ? "bg-raised shadow-[inset_2px_0_0_var(--accent)]"
+          : "hover:bg-raised/60"
+      }`}
+    >
+      <StatusDot state={state} />
+      <span className="min-w-0 flex-1 truncate text-[13px] text-ink">
+        {workspace.name}
+      </span>
+      <span className="max-w-[38%] shrink-0 truncate font-mono text-[11px] text-ink-3">
+        {workspace.branch}
+      </span>
+      {diff ? (
+        <span className="tnum shrink-0 font-mono text-[11px]">
+          <span style={{ color: "var(--status-done)" }}>+{diff.additions}</span>{" "}
+          <span style={{ color: "var(--status-error)" }}>
+            −{diff.deletions}
+          </span>
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+export function Sidebar({
+  onAddProject,
+  onNewWorkspace,
+}: {
+  onAddProject: () => void;
+  onNewWorkspace: (projectId: number) => void;
+}): JSX.Element {
+  const projects = useWorkspaces((s) => s.projects);
+  const workspacesByProject = useWorkspaces((s) => s.workspacesByProject);
+  const selectedWorkspaceId = useWorkspaces((s) => s.selectedWorkspaceId);
+  const select = useWorkspaces((s) => s.select);
+
+  return (
+    <aside className="flex h-full w-[260px] shrink-0 flex-col border-r border-line bg-surface">
+      <div className="titlebar-drag h-[38px] shrink-0" />
+      <div className="flex items-center justify-between px-3 pb-2 pt-1">
+        <span className="text-[11px] font-medium uppercase tracking-wide text-ink-3">
+          Projects
+        </span>
+        <IconButton label="Add project" onClick={onAddProject}>
+          <Plus size={14} strokeWidth={2} />
+        </IconButton>
+      </div>
+      <div className="flex-1 overflow-y-auto pb-4">
+        {projects.map((project) => {
+          const workspaces = (workspacesByProject[project.id] ?? []).filter(
+            (w) => w.status === "active",
+          );
+          return (
+            <section key={project.id}>
+              <div className="mt-4 flex items-center justify-between px-3 pb-1">
+                <span className="min-w-0 truncate text-[11px] font-medium uppercase tracking-wide text-ink-3">
+                  {project.name}
+                </span>
+                <IconButton
+                  label={`New workspace in ${project.name}`}
+                  onClick={() => onNewWorkspace(project.id)}
+                >
+                  <Plus size={14} strokeWidth={2} />
+                </IconButton>
+              </div>
+              {workspaces.map((workspace) => (
+                <WorkspaceRow
+                  key={workspace.id}
+                  workspace={workspace}
+                  selected={workspace.id === selectedWorkspaceId}
+                  onSelect={() => select(workspace.id)}
+                />
+              ))}
+            </section>
+          );
+        })}
+      </div>
+    </aside>
+  );
+}
