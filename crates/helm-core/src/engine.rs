@@ -166,42 +166,51 @@ impl Engine {
             .agent(agent)
             .cloned()
             .ok_or_else(|| CoreError::NotFound(format!("agent {agent}")))?;
-        if def.adapter != AdapterMode::Pty {
-            return Err(CoreError::Setup(format!(
-                "structured adapters land in Plan 3; configure '{agent}' as pty"
-            )));
-        }
         let workspace = self.store.get_workspace(workspace_id)?;
         let session = self
             .store
             .create_session(workspace_id, agent, def.adapter)?;
 
-        // Cleanup is driven by the PTY pump (not a laggable bus watcher): the
+        // Cleanup is driven by the adapter pump (not a laggable bus watcher): the
         // pump invokes this closure exactly once when the child exits. It
         // decides the final state, records it, and releases the runtime handle.
-        let engine = self.clone();
-        let sid = session.id;
-        let on_exit: Box<dyn FnOnce(bool) + Send> = Box::new(move |success| {
-            let state = if success {
-                SessionState::Done
-            } else if engine.runtime.was_interrupted(sid) {
-                SessionState::Interrupted
-            } else {
-                SessionState::Errored
-            };
-            let _ = engine.emit(sid, SessionEvent::Status { state });
-            let _ = engine.set_session_state(sid, state);
-            engine.runtime.remove(sid);
-        });
-
-        let tx = crate::adapters::pty::spawn(
-            self.clone(),
-            session.id,
-            std::path::PathBuf::from(&workspace.worktree_path),
-            def.command,
-            def.args,
-            on_exit,
-        )?;
+        let on_exit = build_on_exit(self.clone(), session.id);
+        let worktree_path = std::path::PathBuf::from(&workspace.worktree_path);
+        let tx = match def.adapter {
+            AdapterMode::Pty => crate::adapters::pty::spawn(
+                self.clone(),
+                session.id,
+                worktree_path,
+                def.command,
+                def.args,
+                on_exit,
+            )?,
+            AdapterMode::Structured => match def.name.as_str() {
+                "claude" => crate::adapters::claude::spawn(
+                    self.clone(),
+                    session.id,
+                    worktree_path,
+                    def.command,
+                    def.args,
+                    session.resume_token.clone(),
+                    on_exit,
+                )?,
+                "codex" => crate::adapters::codex::spawn(
+                    self.clone(),
+                    session.id,
+                    worktree_path,
+                    def.command,
+                    def.args,
+                    session.resume_token.clone(),
+                    on_exit,
+                )?,
+                other => {
+                    return Err(CoreError::Setup(format!(
+                        "no structured adapter for '{other}'; set adapter = \"pty\""
+                    )))
+                }
+            },
+        };
         self.runtime.register(session.id, tx);
         self.store
             .set_session_state(session.id, SessionState::Running)?;
@@ -221,7 +230,11 @@ impl Engine {
         self.store
             .create_checkpoint(workspace.id, &sha, "before turn")?;
 
-        tx.send(crate::adapters::AdapterMsg::Write(format!("{text}\n")))
+        let payload = match session.adapter {
+            AdapterMode::Pty => format!("{text}\n"),
+            AdapterMode::Structured => text.to_string(),
+        };
+        tx.send(crate::adapters::AdapterMsg::Write(payload))
             .map_err(|_| CoreError::NotFound(format!("running session {session_id}")))?;
         Ok(())
     }
@@ -250,6 +263,24 @@ impl Engine {
     pub async fn usage(&self, workspace_id: Option<i64>) -> Result<UsageSummary, CoreError> {
         self.store.usage_summary(workspace_id)
     }
+}
+
+/// Build the one-shot exit handler an adapter pump invokes when the child
+/// exits: it decides the final session state, records it, and releases the
+/// runtime handle. Shared by every adapter arm so cleanup stays identical.
+fn build_on_exit(engine: std::sync::Arc<Engine>, sid: i64) -> Box<dyn FnOnce(bool) + Send> {
+    Box::new(move |success| {
+        let state = if success {
+            SessionState::Done
+        } else if engine.runtime.was_interrupted(sid) {
+            SessionState::Interrupted
+        } else {
+            SessionState::Errored
+        };
+        let _ = engine.emit(sid, SessionEvent::Status { state });
+        let _ = engine.set_session_state(sid, state);
+        engine.runtime.remove(sid);
+    })
 }
 
 async fn run_setup_script(worktree: &Path, script: &str) -> Result<(), CoreError> {
@@ -505,7 +536,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_agent_is_not_found_and_structured_is_setup_error() {
+    async fn unknown_agent_and_unknown_structured_name_error_cleanly() {
         let repo = temp_repo();
         let (_dir, engine) = temp_engine_with(cat_config());
         let p = engine
@@ -519,8 +550,8 @@ mod tests {
 
         let (_dir2, engine2) = temp_engine_with(crate::HelmConfig {
             agents: vec![crate::AgentDef {
-                name: "claude".into(),
-                command: "claude".into(),
+                name: "mystery".into(),
+                command: "mystery".into(),
                 args: vec![],
                 adapter: AdapterMode::Structured,
             }],
@@ -530,9 +561,84 @@ mod tests {
             .unwrap();
         let w2 = engine2.create_workspace(p2.id, "structured").await.unwrap();
         assert!(matches!(
-            engine2.start_session(w2.id, "claude").await,
+            engine2.start_session(w2.id, "mystery").await,
             Err(CoreError::Setup(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn start_session_routes_structured_claude_and_sends_raw_text() {
+        let repo = temp_repo();
+        let dir = tempfile::tempdir().unwrap();
+        // Fake claude that records the raw stdin line it receives.
+        // Output dir baked in — no env vars (parallel-test safety).
+        let script = dir.path().join("fake-claude.sh");
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/bin/sh
+echo '{{"type":"system","subtype":"init","session_id":"sess-route-1","model":"m"}}'
+while read -r line; do
+  printf '%s' "$line" > "{out}/stdin-line.txt"
+  echo '{{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.001,"usage":{{"input_tokens":1,"output_tokens":1}},"session_id":"sess-route-1"}}'
+done
+"#,
+                out = dir.path().display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let (_edir, engine) = temp_engine_with(crate::HelmConfig {
+            agents: vec![crate::AgentDef {
+                name: "claude".into(),
+                command: script.to_string_lossy().to_string(),
+                args: vec![],
+                adapter: AdapterMode::Structured,
+            }],
+        });
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "route").await.unwrap();
+        let session = engine.start_session(w.id, "claude").await.unwrap();
+
+        engine
+            .send_to_session(session.id, "raw text no newline")
+            .await
+            .unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let evs = engine.events_since(session.id, 0).unwrap();
+                if evs.iter().any(|e| {
+                    matches!(
+                        &e.event,
+                        SessionEvent::Status {
+                            state: SessionState::WaitingForInput
+                        }
+                    ) && evs
+                        .iter()
+                        .any(|e| matches!(&e.event, SessionEvent::Cost { .. }))
+                }) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // The adapter received ONE clean JSON line whose text is the raw string.
+        let received = std::fs::read_to_string(dir.path().join("stdin-line.txt")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(received.trim()).unwrap();
+        assert_eq!(v["message"]["content"][0]["text"], "raw text no newline");
+
+        // checkpoint still made before the turn
+        assert_eq!(engine.checkpoints(w.id).await.unwrap().len(), 1);
     }
 
     #[tokio::test]
