@@ -1,5 +1,8 @@
 use crate::CoreError;
-use helm_protocol::{AdapterMode, Project, Session, SessionState, Workspace, WorkspaceStatus};
+use helm_protocol::{
+    AdapterMode, EventEnvelope, Project, Session, SessionEvent, SessionState, Workspace,
+    WorkspaceStatus,
+};
 use rusqlite::Connection;
 use std::path::Path;
 use std::sync::Mutex;
@@ -210,6 +213,56 @@ impl Store {
         )?;
         Ok(())
     }
+
+    pub fn append_event(
+        &self,
+        session_id: i64,
+        event: &SessionEvent,
+    ) -> Result<EventEnvelope, CoreError> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO events (session_id, seq, payload) VALUES (?1, ?2, ?3)",
+            rusqlite::params![session_id, seq, serde_json::to_string(event).unwrap()],
+        )?;
+        tx.commit()?;
+        Ok(EventEnvelope {
+            session_id,
+            seq,
+            event: event.clone(),
+        })
+    }
+
+    pub fn events_since(
+        &self,
+        session_id: i64,
+        after_seq: i64,
+    ) -> Result<Vec<EventEnvelope>, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT seq, payload FROM events WHERE session_id = ?1 AND seq > ?2 ORDER BY seq",
+        )?;
+        let rows = stmt
+            .query_map(rusqlite::params![session_id, after_seq], |row| {
+                let seq: i64 = row.get(0)?;
+                let payload: String = row.get(1)?;
+                Ok((seq, payload))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(seq, payload)| EventEnvelope {
+                session_id,
+                seq,
+                event: serde_json::from_str(&payload).expect("stored event payload is valid json"),
+            })
+            .collect())
+    }
 }
 
 fn enum_str<T: serde::Serialize>(v: &T) -> String {
@@ -340,5 +393,72 @@ mod tests {
         let got = &store.list_sessions(w.id).unwrap()[0];
         assert_eq!(got.state, SessionState::Running);
         assert_eq!(got.resume_token.as_deref(), Some("sess-abc123"));
+    }
+
+    use helm_protocol::SessionEvent;
+
+    #[test]
+    fn events_get_sequential_seq_per_session() {
+        let (_dir, store) = temp_store();
+        let pid = seeded(&store);
+        let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
+        let s1 = store
+            .create_session(w.id, "claude-code", AdapterMode::Structured)
+            .unwrap();
+        let s2 = store
+            .create_session(w.id, "codex", AdapterMode::Structured)
+            .unwrap();
+
+        let e1 = store
+            .append_event(
+                s1.id,
+                &SessionEvent::Status {
+                    state: SessionState::Running,
+                },
+            )
+            .unwrap();
+        let e2 = store
+            .append_event(
+                s1.id,
+                &SessionEvent::Message {
+                    role: "user".into(),
+                    text: "go".into(),
+                },
+            )
+            .unwrap();
+        let other = store
+            .append_event(
+                s2.id,
+                &SessionEvent::Status {
+                    state: SessionState::Running,
+                },
+            )
+            .unwrap();
+
+        assert_eq!((e1.seq, e2.seq, other.seq), (1, 2, 1));
+    }
+
+    #[test]
+    fn events_since_filters_and_orders() {
+        let (_dir, store) = temp_store();
+        let pid = seeded(&store);
+        let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
+        let s = store
+            .create_session(w.id, "claude-code", AdapterMode::Structured)
+            .unwrap();
+        for i in 0..5 {
+            store
+                .append_event(
+                    s.id,
+                    &SessionEvent::Message {
+                        role: "assistant".into(),
+                        text: format!("m{i}"),
+                    },
+                )
+                .unwrap();
+        }
+        let tail = store.events_since(s.id, 3).unwrap();
+        assert_eq!(tail.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![4, 5]);
+        assert_eq!(store.events_since(s.id, 0).unwrap().len(), 5);
     }
 }
