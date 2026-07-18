@@ -1,0 +1,15 @@
+[package]
+name = "helm-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+helm-protocol = { path = "../helm-protocol" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
