@@ -24,6 +24,9 @@ CSS tokens (defined once in Task 3, consumed everywhere — components NEVER har
 --text-faint: #63666E;    /* metadata (3.2:1 — large/non-essential only) */
 --accent: #2DD4BF;        /* phosphor teal: focus rings, active nav, primary buttons */
 --accent-dim: #134E48;    /* accent washes/hover fills */
+--accent-hover: #3BE0CB;  /* primary button hover */
+--accent-active: #28BFAC; /* primary button pressed */
+--accent-contrast: #06251F; /* text on accent fills */
 --status-running: #2DD4BF;
 --status-waiting: #F5B84B;/* amber — agent waiting on you */
 --status-review: #A78BFA; /* soft violet — needs review */
