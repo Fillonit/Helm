@@ -42,12 +42,17 @@ pub fn spawn(
     let mut stdin = child.stdin.take().expect("stdin piped");
     let stdout = child.stdout.take().expect("stdout piped");
 
+    // A freshly spawned claude process in stream-json input mode is idle,
+    // waiting for the first user message on stdin — it is NOT working yet.
+    // Start in WaitingForInput so the composer is enabled; the Write handler
+    // below flips to Running for the duration of each turn.
     engine.emit(
         session_id,
         SessionEvent::Status {
-            state: SessionState::Running,
+            state: SessionState::WaitingForInput,
         },
     )?;
+    engine.set_session_state(session_id, SessionState::WaitingForInput)?;
 
     let (in_tx, mut in_rx) = mpsc::unbounded_channel::<AdapterMsg>();
 
@@ -216,9 +221,9 @@ done
         )
         .unwrap();
 
-        tx.send(AdapterMsg::Write("do the thing".into())).unwrap();
-
-        let events = wait_for(&engine, s.id, |evs| {
+        // A freshly spawned structured session starts in WaitingForInput
+        // (idle, composer enabled) — assert that before sending a turn.
+        let initial = wait_for(&engine, s.id, |evs| {
             evs.iter().any(|e| {
                 matches!(
                     &e.event,
@@ -229,9 +234,20 @@ done
             })
         })
         .await;
-        assert!(events.iter().any(
-            |e| matches!(&e.event, SessionEvent::Message { text, .. } if text == "hello from fake")
-        ));
+        assert!(initial
+            .iter()
+            .all(|e| !matches!(&e.event, SessionEvent::Message { .. })));
+
+        tx.send(AdapterMsg::Write("do the thing".into())).unwrap();
+
+        // The turn produces the assistant message; wait for it directly (the
+        // post-turn WaitingForInput is now the *second* such status).
+        let events = wait_for(&engine, s.id, |evs| {
+            evs.iter().any(
+                |e| matches!(&e.event, SessionEvent::Message { text, .. } if text == "hello from fake"),
+            )
+        })
+        .await;
         assert!(events
             .iter()
             .any(|e| matches!(&e.event, SessionEvent::Cost { cost_usd, .. } if *cost_usd > 0.0)));

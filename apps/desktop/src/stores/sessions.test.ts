@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ingestEnvelope,
+  latestStatusState,
   selectSession,
   sidebarState,
   unreadTabs,
@@ -15,6 +16,36 @@ const env = (seq: number, text = `m${seq}`): EventEnvelope => ({
 });
 
 const empty = (): SessionBuffer => ({ events: [], lastSeq: 0 });
+
+const statusEnv = (seq: number, state: SessionState): EventEnvelope => ({
+  session_id: 1,
+  seq,
+  event: { type: "status", state },
+});
+
+describe("latestStatusState", () => {
+  it("returns undefined for an empty or absent buffer", () => {
+    expect(latestStatusState(undefined)).toBeUndefined();
+    expect(latestStatusState(empty())).toBeUndefined();
+  });
+
+  it("returns the state of the most recent status event", () => {
+    const buf: SessionBuffer = {
+      events: [
+        statusEnv(1, "running"),
+        env(2),
+        statusEnv(3, "waiting_for_input"),
+      ],
+      lastSeq: 3,
+    };
+    expect(latestStatusState(buf)).toBe("waiting_for_input");
+  });
+
+  it("ignores non-status events", () => {
+    const buf: SessionBuffer = { events: [env(1), env(2)], lastSeq: 2 };
+    expect(latestStatusState(buf)).toBeUndefined();
+  });
+});
 
 describe("ingestEnvelope", () => {
   it("appends in order and tracks lastSeq", () => {

@@ -19,6 +19,25 @@ export function ingestEnvelope(
 const emptyBuffer = (): SessionBuffer => ({ events: [], lastSeq: 0 });
 
 /**
+ * The state carried by the latest `status` event in a buffer, if any. The
+ * buffer is the authoritative record of a session's lifecycle: a `status`
+ * push can arrive (and be buffered) before the `session.start` RPC response
+ * adds the session record, so `setSessions` reconciles a freshly-loaded
+ * session's state from its buffer rather than trusting the possibly-stale
+ * state the RPC returned.
+ */
+export function latestStatusState(
+  buf: SessionBuffer | undefined,
+): SessionState | undefined {
+  if (!buf) return undefined;
+  for (let i = buf.events.length - 1; i >= 0; i--) {
+    const ev = buf.events[i].event;
+    if (ev.type === "status") return ev.state;
+  }
+  return undefined;
+}
+
+/**
  * Action for the per-workspace active-tab reducer:
  * - `activate` picks an explicit session (manual tab click, or the newest tab
  *   just created).
@@ -139,7 +158,14 @@ export const useSessions = create<SessionsStore>((set, get) => ({
   setSessions: (list): void => {
     set((prev) => {
       const sessions = { ...prev.sessions };
-      for (const s of list) sessions[s.id] = s;
+      for (const s of list) {
+        // Prefer the state from the session's own event buffer: a status push
+        // may have already arrived (and been dropped by applyStatus because the
+        // record didn't exist yet). Without this, a just-started session freezes
+        // at the RPC's stale "starting" and the composer stays disabled forever.
+        const derived = latestStatusState(prev.buffers[s.id]);
+        sessions[s.id] = derived ? { ...s, state: derived } : s;
+      }
       return { sessions };
     });
   },

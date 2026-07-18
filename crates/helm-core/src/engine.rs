@@ -21,8 +21,14 @@ impl Engine {
         worktree_root: PathBuf,
         config: HelmConfig,
     ) -> Result<Self, CoreError> {
+        let store = Store::open(db_path)?;
+        // Any session persisted as non-terminal has no live adapter after a
+        // restart (the Runtime is in-memory and starts empty), so it is an
+        // orphan — reconcile it to Interrupted so the UI never shows a stuck
+        // "Running" ghost and no send is routed to a dead handle.
+        store.interrupt_orphaned_sessions()?;
         Ok(Engine {
-            store: Store::open(db_path)?,
+            store,
             bus: EventBus::new(),
             worktrees: WorktreeManager::new(worktree_root),
             emit_lock: std::sync::Mutex::new(()),

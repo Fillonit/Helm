@@ -243,6 +243,19 @@ impl Store {
         Ok(())
     }
 
+    /// Mark every non-terminal session as interrupted. Called at daemon start:
+    /// such sessions have no live adapter after a restart, so they are orphans.
+    /// Returns the number of rows reconciled.
+    pub fn interrupt_orphaned_sessions(&self) -> Result<usize, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE sessions SET state = 'interrupted' \
+             WHERE state NOT IN ('done', 'errored', 'interrupted')",
+            [],
+        )?;
+        Ok(n)
+    }
+
     pub fn append_event(
         &self,
         session_id: i64,
@@ -492,6 +505,48 @@ mod tests {
 
     fn seeded(store: &Store) -> i64 {
         store.create_project("p", "/r", "main", None).unwrap().id
+    }
+
+    #[test]
+    fn interrupt_orphaned_sessions_reconciles_only_non_terminal() {
+        let (_dir, store) = temp_store();
+        let pid = seeded(&store);
+        let w = store
+            .create_workspace(pid, "a", "helm/a", "/wt/a", "main")
+            .unwrap();
+        // Non-terminal orphans (Starting on create, plus a Running one).
+        let starting = store
+            .create_session(w.id, "claude", AdapterMode::Structured)
+            .unwrap();
+        let running = store
+            .create_session(w.id, "codex", AdapterMode::Structured)
+            .unwrap();
+        store
+            .set_session_state(running.id, SessionState::Running)
+            .unwrap();
+        // A terminal session that must be left untouched.
+        let done = store
+            .create_session(w.id, "shell", AdapterMode::Pty)
+            .unwrap();
+        store
+            .set_session_state(done.id, SessionState::Done)
+            .unwrap();
+
+        let n = store.interrupt_orphaned_sessions().unwrap();
+        assert_eq!(n, 2);
+
+        let by_id = |id: i64| {
+            store
+                .list_sessions(w.id)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap()
+                .state
+        };
+        assert_eq!(by_id(starting.id), SessionState::Interrupted);
+        assert_eq!(by_id(running.id), SessionState::Interrupted);
+        assert_eq!(by_id(done.id), SessionState::Done);
     }
 
     #[test]
