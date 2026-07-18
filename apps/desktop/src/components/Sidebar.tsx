@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { Plus, Settings } from "lucide-react";
 import type { ReactNode } from "react";
 import { StatusDot } from "./ui/StatusDot";
 import { useWorkspaces } from "../stores/workspaces";
@@ -55,21 +55,29 @@ function WorkspaceRow({
       type="button"
       onClick={onSelect}
       aria-current={selected ? "true" : undefined}
-      className={`flex h-8 w-full items-center gap-2 px-3 text-left transition-colors ${
+      className={`flex min-h-8 w-full items-center gap-2 px-3 py-1 text-left transition-colors ${
         selected
           ? "bg-raised shadow-[inset_2px_0_0_var(--accent)]"
           : "hover:bg-raised/60"
       }`}
     >
       <StatusDot state={state} />
-      <span className="min-w-0 flex-1 truncate text-[13px] text-ink">
-        {workspace.name}
-      </span>
-      <span className="max-w-[38%] shrink-0 truncate font-mono text-[11px] text-ink-3">
-        {workspace.branch}
+      {/*
+        Name + branch flow in a wrapping row: when both fit, the branch sits
+        inline; when the name is long enough that they can't share the row, the
+        branch drops to a second line so the (truncating) name keeps the first.
+        Pure CSS — no measurement, no layout feedback loop.
+      */}
+      <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+        <span className="min-w-0 truncate text-[13px] text-ink">
+          {workspace.name}
+        </span>
+        <span className="shrink-0 truncate font-mono text-[11px] text-ink-3">
+          {workspace.branch}
+        </span>
       </span>
       {diff ? (
-        <span className="tnum shrink-0 font-mono text-[11px]">
+        <span className="tnum shrink-0 self-center font-mono text-[11px]">
           <span style={{ color: "var(--status-done)" }}>+{diff.additions}</span>{" "}
           <span style={{ color: "var(--status-error)" }}>
             −{diff.deletions}
@@ -132,6 +140,18 @@ export function Sidebar({
             </section>
           );
         })}
+      </div>
+      <div className="shrink-0 border-t border-line-subtle p-1.5">
+        <button
+          type="button"
+          disabled
+          aria-label="Settings"
+          title="Coming soon"
+          className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[13px] text-ink-3 disabled:cursor-default disabled:opacity-70"
+        >
+          <Settings size={15} strokeWidth={1.75} className="shrink-0" />
+          <span>Settings</span>
+        </button>
       </div>
     </aside>
   );

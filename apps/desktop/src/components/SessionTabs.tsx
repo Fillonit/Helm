@@ -45,16 +45,26 @@ function kindIcon(adapter: Session["adapter"]): typeof MessageSquare {
 export function SessionTabs({
   sessions,
   activeId,
+  unread,
   onSelect,
   onStart,
 }: {
   sessions: Session[];
   activeId: number | undefined;
+  unread: Set<number>;
   onSelect: (sessionId: number) => void;
   onStart: (agent: string) => void;
 }): JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  // Latest values behind refs so the keydown listener subscribes once instead
+  // of re-attaching on every render / session-set change.
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -64,15 +74,16 @@ export function SessionTabs({
         setMenuOpen((open) => !open);
         return;
       }
+      const list = sessionsRef.current;
       const n = Number(e.key);
-      if (Number.isInteger(n) && n >= 1 && n <= 9 && n <= sessions.length) {
+      if (Number.isInteger(n) && n >= 1 && n <= 9 && n <= list.length) {
         e.preventDefault();
-        onSelect(sessions[n - 1].id);
+        onSelectRef.current(list[n - 1].id);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sessions, onSelect]);
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -90,6 +101,17 @@ export function SessionTabs({
       window.removeEventListener("mousedown", onPointer);
       window.removeEventListener("keydown", onKey);
     };
+  }, [menuOpen]);
+
+  // Restore focus to the trigger when the menu closes (not on initial mount).
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    if (menuOpen) {
+      wasOpenRef.current = true;
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      triggerRef.current?.focus();
+    }
   }, [menuOpen]);
 
   return (
@@ -116,6 +138,14 @@ export function SessionTabs({
               <Icon size={14} strokeWidth={2} className="shrink-0" />
               <span className="min-w-0 truncate">{session.agent}</span>
               <StatusDot state={session.state} />
+              {!active && unread.has(session.id) ? (
+                <span
+                  className="size-1.5 shrink-0 rounded-full bg-accent"
+                  title="New activity"
+                >
+                  <span className="sr-only">New activity</span>
+                </span>
+              ) : null}
               {active ? (
                 <span
                   aria-hidden
@@ -128,6 +158,7 @@ export function SessionTabs({
       </div>
       <div ref={menuRef} className="relative flex shrink-0 items-center">
         <button
+          ref={triggerRef}
           type="button"
           aria-label="New tab"
           aria-haspopup="menu"

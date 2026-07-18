@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pairToolEvents, type ToolItem } from "./toolPairing";
+import { pairToolEvents, type StatusItem, type ToolItem } from "./toolPairing";
 import type { EventEnvelope, SessionEvent } from "../../lib/protocol";
 
 const env = (seq: number, event: SessionEvent): EventEnvelope => ({
@@ -63,5 +63,24 @@ describe("pairToolEvents", () => {
       "message",
     ]);
     expect((items[1] as ToolItem).result?.output).toBe("done");
+  });
+
+  it("collapses consecutive duplicate status events into one divider", () => {
+    const items = pairToolEvents([
+      env(1, { type: "status", state: "running" }),
+      env(2, { type: "status", state: "running" }),
+      env(3, { type: "message", role: "assistant", text: "hi" }),
+      env(4, { type: "status", state: "running" }),
+      env(5, { type: "status", state: "done" }),
+    ]);
+
+    expect(items.map((i) => i.kind)).toEqual([
+      "status",
+      "message",
+      "status",
+      "status",
+    ]);
+    expect((items[0] as StatusItem).state).toBe("running");
+    expect((items[3] as StatusItem).state).toBe("done");
   });
 });

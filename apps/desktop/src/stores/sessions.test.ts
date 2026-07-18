@@ -3,6 +3,7 @@ import {
   ingestEnvelope,
   selectSession,
   sidebarState,
+  unreadTabs,
   type SessionBuffer,
 } from "./sessions";
 import type { EventEnvelope, SessionState } from "../lib/protocol";
@@ -76,5 +77,22 @@ describe("sidebarState", () => {
   it("falls back to the newest session's state when none demand attention", () => {
     const states: SessionState[] = ["done", "interrupted"];
     expect(sidebarState(states)).toBe("interrupted");
+  });
+});
+
+describe("unreadTabs", () => {
+  it("marks an inactive tab whose buffer advanced past last-seen", () => {
+    const unread = unreadTabs([1, 2, 3], 1, { 1: 9, 2: 4, 3: 0 }, { 2: 2 });
+    expect(unread.has(2)).toBe(true);
+  });
+
+  it("never marks the active tab unread", () => {
+    const unread = unreadTabs([1, 2], 1, { 1: 9, 2: 4 }, { 1: 3, 2: 4 });
+    expect(unread.has(1)).toBe(false);
+  });
+
+  it("leaves a caught-up inactive tab clear", () => {
+    const unread = unreadTabs([1, 2], 1, { 1: 9, 2: 4 }, { 2: 4 });
+    expect(unread.has(2)).toBe(false);
   });
 });

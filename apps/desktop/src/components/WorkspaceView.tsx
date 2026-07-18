@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState } from "react";
 import { PanelRight } from "lucide-react";
 import { Button } from "./ui/Button";
 import { StatusDot } from "./ui/StatusDot";
+import { Dialog } from "./ui/Dialog";
 import { SessionTabs } from "./SessionTabs";
 import { Transcript } from "./Transcript";
 import { Composer } from "./Composer";
 import { TerminalPane } from "./TerminalPane";
-import { useSessions } from "../stores/sessions";
+import { unreadTabs, useSessions } from "../stores/sessions";
 import { useWorkspaces } from "../stores/workspaces";
+import { useDaemon } from "../stores/daemon";
 import { interruptSession, sendToSession, startSession } from "../lib/client";
 import type { Session, Workspace } from "../lib/protocol";
 
@@ -97,10 +99,13 @@ export function WorkspaceView({
 }): JSX.Element {
   const sessions = useSessions((s) => s.sessions);
   const buffers = useSessions((s) => s.buffers);
+  const lastSeen = useSessions((s) => s.lastSeen);
   const activeByWorkspace = useSessions((s) => s.activeSessionByWorkspace);
   const archive = useWorkspaces((s) => s.archive);
   const changesPanelCollapsed = useWorkspaces((s) => s.changesPanelCollapsed);
   const toggleChangesPanel = useWorkspaces((s) => s.toggleChangesPanel);
+  const daemonDown = useDaemon((s) => s.status === "down");
+  const [confirmingArchive, setConfirmingArchive] = useState(false);
 
   const wsSessions = useMemo(
     () => workspaceSessions(sessions, workspace.id),
@@ -120,6 +125,17 @@ export function WorkspaceView({
   const buffer = active ? buffers[active.id] : undefined;
   const state = active?.state;
 
+  const unread = useMemo(() => {
+    const lastSeq: Record<number, number> = {};
+    for (const s of wsSessions) lastSeq[s.id] = buffers[s.id]?.lastSeq ?? 0;
+    return unreadTabs(
+      wsSessions.map((s) => s.id),
+      activeId,
+      lastSeq,
+      lastSeen,
+    );
+  }, [wsSessions, activeId, buffers, lastSeen]);
+
   const startAgent = async (agent: string): Promise<void> => {
     const session = await startSession(workspace.id, agent);
     const store = useSessions.getState();
@@ -138,31 +154,17 @@ export function WorkspaceView({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 items-center gap-3 border-b border-line-subtle px-4 py-2.5">
-        <h1 className="shrink-0 text-[15px] font-semibold text-ink">
-          {workspace.name}
-        </h1>
-        <span className="min-w-0 truncate font-mono text-[12px] text-ink-3">
-          {workspace.branch}
-        </span>
+      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line px-4">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h1 className="shrink-0 text-[15px] font-semibold text-ink">
+            {workspace.name}
+          </h1>
+          <span className="min-w-0 truncate font-mono text-[12px] text-ink-3">
+            {workspace.branch}
+          </span>
+        </div>
         {state ? <StatusDot state={state} withLabel /> : null}
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          {active && state === "running" ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void interruptSession(active.id)}
-            >
-              Interrupt
-            </Button>
-          ) : null}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => void archive(workspace.id)}
-          >
-            Archive
-          </Button>
           <button
             type="button"
             aria-label="Toggle changes panel"
@@ -177,6 +179,22 @@ export function WorkspaceView({
           >
             <PanelRight size={15} strokeWidth={1.75} />
           </button>
+          {active && state === "running" ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void interruptSession(active.id)}
+            >
+              Interrupt
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setConfirmingArchive(true)}
+          >
+            Archive
+          </Button>
         </div>
       </header>
 
@@ -184,6 +202,7 @@ export function WorkspaceView({
         <SessionTabs
           sessions={wsSessions}
           activeId={activeId}
+          unread={unread}
           onSelect={(id) =>
             useSessions.getState().activateSession(workspace.id, id)
           }
@@ -205,7 +224,8 @@ export function WorkspaceView({
               key={active.id}
               agent={active.agent}
               state={state}
-              onSend={(text) => void sendToSession(active.id, text)}
+              daemonDown={daemonDown}
+              onSend={(text) => sendToSession(active.id, text)}
               onInterrupt={() => void interruptSession(active.id)}
             />
           </>
@@ -213,6 +233,33 @@ export function WorkspaceView({
       ) : (
         <StartBlock onStart={startAgent} />
       )}
+
+      {confirmingArchive ? (
+        <Dialog
+          title="Archive workspace"
+          onClose={() => setConfirmingArchive(false)}
+        >
+          <p className="text-[13px] text-ink-2">
+            Archive{" "}
+            <span className="font-medium text-ink">{workspace.name}</span>? Its
+            worktree is removed; the branch and its commits are kept.
+          </p>
+          <div className="mt-5 flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setConfirmingArchive(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirmingArchive(false);
+                void archive(workspace.id);
+              }}
+            >
+              Archive
+            </Button>
+          </div>
+        </Dialog>
+      ) : null}
     </div>
   );
 }

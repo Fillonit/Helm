@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Compass } from "lucide-react";
+import { useHotkeys } from "./lib/useHotkeys";
 import { Sidebar } from "./components/Sidebar";
 import { WorkspaceView } from "./components/WorkspaceView";
 import { ChangesPanel } from "./components/ChangesPanel";
@@ -61,9 +62,11 @@ export default function App(): JSX.Element {
     };
   }, []);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "n") {
+  useHotkeys([
+    {
+      key: "n",
+      mod: true,
+      handler: (e) => {
         e.preventDefault();
         if (dialog) return;
         if (projects.length === 0) {
@@ -77,26 +80,18 @@ export default function App(): JSX.Element {
           kind: "workspace",
           projectId: selectedProjectId ?? projects[0].id,
         });
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [dialog, projects, workspacesByProject, selectedWorkspaceId]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        e.shiftKey &&
-        e.key.toLowerCase() === "c"
-      ) {
+      },
+    },
+    {
+      key: "c",
+      mod: true,
+      shift: true,
+      handler: (e) => {
         e.preventDefault();
         useWorkspaces.getState().toggleChangesPanel();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+      },
+    },
+  ]);
 
   const selectedWorkspace = Object.values(workspacesByProject)
     .flat()

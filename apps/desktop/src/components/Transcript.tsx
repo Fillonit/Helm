@@ -29,17 +29,26 @@ function renderItem(item: TranscriptItem): JSX.Element {
       return <ToolCard item={item} />;
     case "cost":
       return <CostTick item={item} />;
-    case "status":
+    case "status": {
+      const errored = item.state === "errored";
       return (
         <div className="flex items-center justify-center gap-2 px-2 py-0.5">
           <span className="h-px flex-1 bg-line-subtle" aria-hidden />
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-ink-3">
-            {item.state === "running" ? <StatusDot state="running" /> : null}
-            {STATUS_LABEL[item.state] ?? item.state}
+          <span
+            className="inline-flex shrink-0 items-center gap-1.5 text-[11px]"
+            style={{ color: errored ? "var(--status-error)" : undefined }}
+          >
+            {item.state === "running" ? (
+              <StatusDot state="running" decorative />
+            ) : null}
+            <span className={errored ? undefined : "text-ink-3"}>
+              {STATUS_LABEL[item.state] ?? item.state}
+            </span>
           </span>
           <span className="h-px flex-1 bg-line-subtle" aria-hidden />
         </div>
       );
+    }
   }
 }
 

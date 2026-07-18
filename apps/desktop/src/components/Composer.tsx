@@ -1,32 +1,43 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp } from "lucide-react";
 import type { SessionState } from "../lib/protocol";
+import { overlayOpen } from "../lib/overlay";
+import { useHotkeys } from "../lib/useHotkeys";
 
 const MAX_HEIGHT_PX = 148; // ~6 lines of prose plus padding
 
+const ENDED: SessionState[] = ["done", "errored", "interrupted"];
+
 /**
  * Bottom-pinned message composer. ⌘Enter sends (plain Enter inserts a newline —
- * this is a desktop tool); the textarea auto-grows up to six lines. While the
- * agent is running the input is disabled with an interrupt hint and Escape
- * fires the interrupt. Sends raw text (no trailing newline).
+ * this is a desktop tool); the textarea auto-grows up to six lines. The input
+ * is disabled while the agent is busy (Escape then fires the interrupt,
+ * deferring to any open overlay), when the session has ended, or when the
+ * daemon is offline — each with an explanatory hint. A failed send restores the
+ * typed text and shows an inline error. Sends raw text (no trailing newline).
  */
 export function Composer({
   agent,
   state,
+  daemonDown = false,
   onSend,
   onInterrupt,
 }: {
   agent: string;
   state: SessionState;
-  onSend: (text: string) => void;
+  daemonDown?: boolean;
+  onSend: (text: string) => Promise<void>;
   onInterrupt: () => void;
 }): JSX.Element {
   const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const running = state === "running";
   const busy = running || state === "starting";
-  const canSend = !busy && text.trim().length > 0;
+  const ended = ENDED.includes(state);
+  const blocked = daemonDown || ended || busy;
+  const canSend = !blocked && text.trim().length > 0;
 
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -36,33 +47,48 @@ export function Composer({
   }, [text]);
 
   // The textarea is disabled while running, so it can't capture Escape itself;
-  // listen at the window level to keep the interrupt shortcut working.
-  useEffect(() => {
-    if (!running) return;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== "Escape") return;
-      // Let an open dialog consume Escape (to dismiss itself) before the
-      // running session treats it as an interrupt.
-      if (document.querySelector('[role="dialog"]')) return;
-      e.preventDefault();
-      onInterrupt();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [running, onInterrupt]);
+  // listen at the window level. Defer to any open overlay (dialog or menu) so a
+  // single Escape dismisses that first rather than interrupting the session.
+  useHotkeys([
+    {
+      key: "escape",
+      enabled: running,
+      handler: (e) => {
+        if (overlayOpen()) return;
+        e.preventDefault();
+        onInterrupt();
+      },
+    },
+  ]);
 
-  const submit = (): void => {
+  const submit = async (): Promise<void> => {
     if (!canSend) return;
-    onSend(text);
+    const pending = text;
     setText("");
+    setError(null);
+    try {
+      await onSend(pending);
+    } catch {
+      // Restore what the user typed so the message isn't lost on failure.
+      setText(pending);
+      setError("Couldn't send — check the connection and try again.");
+    }
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      submit();
+      void submit();
     }
   };
+
+  const hint = daemonDown
+    ? "Daemon offline — reconnecting…"
+    : ended
+      ? "Session ended — start a new tab"
+      : running
+        ? "agent is working — ⎋ to interrupt"
+        : null;
 
   return (
     <div className="shrink-0 px-4 pb-2">
@@ -72,10 +98,10 @@ export function Composer({
             ref={textareaRef}
             rows={1}
             value={text}
-            disabled={busy}
+            disabled={blocked}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder={busy ? "" : `Message ${agent}…`}
+            placeholder={blocked ? "" : `Message ${agent}…`}
             className="flex-1 resize-none select-text self-center bg-transparent font-ui text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink-3 disabled:opacity-60"
             style={{ maxHeight: MAX_HEIGHT_PX }}
           />
@@ -83,16 +109,21 @@ export function Composer({
             type="button"
             aria-label="Send message"
             disabled={!canSend}
-            onClick={submit}
+            onClick={() => void submit()}
             className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-accent-contrast transition-colors hover:bg-accent-hover active:bg-accent-active disabled:opacity-30"
           >
             <ArrowUp size={16} strokeWidth={2.5} aria-hidden />
           </button>
         </div>
-        {running ? (
-          <p className="mt-1.5 px-1 text-[11px] text-ink-3">
-            agent is working — ⎋ to interrupt
+        {error ? (
+          <p
+            role="alert"
+            className="mt-1.5 px-1 text-[11px] text-[var(--status-error)]"
+          >
+            {error}
           </p>
+        ) : hint ? (
+          <p className="mt-1.5 px-1 text-[11px] text-ink-3">{hint}</p>
         ) : null}
       </div>
     </div>

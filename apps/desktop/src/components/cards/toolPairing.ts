@@ -38,8 +38,10 @@ export type TranscriptItem = ToolItem | MessageItem | CostItem | StatusItem;
  * `tool_call` + its matching `tool_result` (paired by `id`) collapse into a
  * single {@link ToolItem}; a call with no result yet stays pending
  * (`result: null`) so the card can show a live spinner. All other event kinds
- * pass through in place, preserving transcript order. `pty_output` events (which
- * shouldn't occur in a structured session) are dropped.
+ * pass through in place, preserving transcript order. Consecutive status events
+ * of the same state collapse into one divider (a duplicate `running` while the
+ * agent keeps working renders once). `pty_output` events (which shouldn't occur
+ * in a structured session) are dropped.
  */
 export function pairToolEvents(events: EventEnvelope[]): TranscriptItem[] {
   const items: TranscriptItem[] = [];
@@ -83,9 +85,12 @@ export function pairToolEvents(events: EventEnvelope[]): TranscriptItem[] {
           cost_usd: event.cost_usd,
         });
         break;
-      case "status":
+      case "status": {
+        const last = items[items.length - 1];
+        if (last && last.kind === "status" && last.state === event.state) break;
         items.push({ kind: "status", seq, state: event.state });
         break;
+      }
       case "pty_output":
         break;
     }

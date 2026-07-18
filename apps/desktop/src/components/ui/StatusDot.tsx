@@ -20,15 +20,22 @@ const LABEL: Record<string, string> = {
 export function StatusDot({
   state,
   withLabel = false,
+  decorative = false,
 }: {
   state: string;
   withLabel?: boolean;
+  /**
+   * Render the dot only — no visible label and no `sr-only` text. Use when an
+   * adjacent element already names the state (avoids a duplicate for AT).
+   */
+  decorative?: boolean;
 }): JSX.Element {
   const color = COLOR[state] ?? "var(--status-idle)";
+  const label = LABEL[state] ?? state;
   return (
     <span
       className="inline-flex items-center gap-1.5"
-      title={LABEL[state] ?? state}
+      title={decorative ? undefined : label}
     >
       <span
         aria-hidden
@@ -42,9 +49,9 @@ export function StatusDot({
         }}
       />
       {withLabel ? (
-        <span className="text-[11px] text-ink-2">{LABEL[state] ?? state}</span>
-      ) : (
-        <span className="sr-only">{LABEL[state] ?? state}</span>
+        <span className="text-[11px] text-ink-2">{label}</span>
+      ) : decorative ? null : (
+        <span className="sr-only">{label}</span>
       )}
     </span>
   );

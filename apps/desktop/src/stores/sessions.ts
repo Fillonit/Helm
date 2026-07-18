@@ -47,6 +47,25 @@ export function selectSession(
   return next;
 }
 
+/**
+ * Ids of tabs with unseen activity: an inactive session whose buffer has
+ * advanced past the last seq the user saw. The active tab is never unread (its
+ * events are considered seen as they stream). Pure over the passed-in maps.
+ */
+export function unreadTabs(
+  sessionIds: number[],
+  activeId: number | undefined,
+  lastSeq: Record<number, number>,
+  lastSeen: Record<number, number>,
+): Set<number> {
+  const unread = new Set<number>();
+  for (const id of sessionIds) {
+    if (id === activeId) continue;
+    if ((lastSeq[id] ?? 0) > (lastSeen[id] ?? 0)) unread.add(id);
+  }
+  return unread;
+}
+
 const ATTENTION_ORDER: SessionState[] = [
   "errored",
   "waiting_for_input",
@@ -71,6 +90,8 @@ interface SessionsStore {
   buffers: Record<number, SessionBuffer>;
   sessions: Record<number, Session>;
   activeSessionByWorkspace: Record<number, number>;
+  /** Highest seq the user has seen per session (for the tab unread dot). */
+  lastSeen: Record<number, number>;
   ingest: (env: EventEnvelope) => void;
   hydrate: (sessionId: number) => Promise<void>;
   applyStatus: (sessionId: number, state: SessionState) => void;
@@ -83,11 +104,21 @@ export const useSessions = create<SessionsStore>((set, get) => ({
   buffers: {},
   sessions: {},
   activeSessionByWorkspace: {},
+  lastSeen: {},
   ingest: (env): void => {
     const current = get().buffers[env.session_id] ?? emptyBuffer();
     const next = ingestEnvelope(current, env);
+    // Events for the active tab are seen as they arrive, so its unread dot
+    // stays clear; inactive tabs accumulate unread until activated.
+    const session = get().sessions[env.session_id];
+    const active =
+      session !== undefined &&
+      get().activeSessionByWorkspace[session.workspace_id] === env.session_id;
     set((prev) => ({
       buffers: { ...prev.buffers, [env.session_id]: next },
+      lastSeen: active
+        ? { ...prev.lastSeen, [env.session_id]: next.lastSeq }
+        : prev.lastSeen,
     }));
     if (env.event.type === "status") {
       get().applyStatus(env.session_id, env.event.state);
@@ -119,6 +150,11 @@ export const useSessions = create<SessionsStore>((set, get) => ({
         workspaceId,
         sessionId,
       }),
+      // Selecting a tab marks everything currently buffered as seen.
+      lastSeen: {
+        ...prev.lastSeen,
+        [sessionId]: prev.buffers[sessionId]?.lastSeq ?? 0,
+      },
     }));
   },
   reconcileActive: (workspaceId, sessionIds): void => {
