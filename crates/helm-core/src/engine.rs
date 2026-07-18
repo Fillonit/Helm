@@ -230,11 +230,10 @@ impl Engine {
         self.store
             .create_checkpoint(workspace.id, &sha, "before turn")?;
 
-        let payload = match session.adapter {
-            AdapterMode::Pty => format!("{text}\n"),
-            AdapterMode::Structured => text.to_string(),
-        };
-        tx.send(crate::adapters::AdapterMsg::Write(payload))
+        // Send bytes verbatim for both adapters — newline ownership belongs to
+        // callers. PTY line-sends (the Composer path) append "\n" client-side;
+        // raw terminal keystrokes pass through untouched.
+        tx.send(crate::adapters::AdapterMsg::Write(text.to_string()))
             .map_err(|_| CoreError::NotFound(format!("running session {session_id}")))?;
         Ok(())
     }
@@ -510,7 +509,7 @@ mod tests {
         assert_eq!(session.agent, "cat");
 
         engine
-            .send_to_session(session.id, "ping-pong")
+            .send_to_session(session.id, "ping-pong\n")
             .await
             .unwrap();
         // send created a checkpoint
@@ -728,7 +727,7 @@ done
         let session = engine.start_session(w.id, "cat").await.unwrap();
 
         std::fs::write(wt.join("work.txt"), "good state\n").unwrap();
-        engine.send_to_session(session.id, "turn1").await.unwrap(); // checkpoint captures good state
+        engine.send_to_session(session.id, "turn1\n").await.unwrap(); // checkpoint captures good state
         std::fs::write(wt.join("work.txt"), "agent broke it\n").unwrap();
 
         let cp = &engine.checkpoints(w.id).await.unwrap()[0];

@@ -469,7 +469,7 @@ async fn full_session_lifecycle_over_socket() {
         &mut c,
         4,
         "session.send",
-        serde_json::json!({"session_id": sid, "text": "over-the-wire"}),
+        serde_json::json!({"session_id": sid, "text": "over-the-wire\n"}),
     )
     .await;
     assert!(sent.error.is_none());

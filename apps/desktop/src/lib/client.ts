@@ -74,10 +74,34 @@ export function startSession(
   }) as Promise<Session>;
 }
 
+/**
+ * Send a line of text to a session. The daemon writes the payload verbatim, so
+ * newline ownership lives here: PTY sessions are line-buffered and need a
+ * trailing "\n" to submit a line, while structured (stream-json) adapters frame
+ * their own input and must receive the text raw. For per-keystroke terminal
+ * input use `sendRawToSession`, which never touches the bytes.
+ */
 export function sendToSession(sessionId: number, text: string): Promise<void> {
+  const session = useSessions.getState().sessions[sessionId];
+  const payload = session?.adapter === "pty" ? `${text}\n` : text;
   return invoke("rpc", {
     method: "session.send",
-    params: { session_id: sessionId, text },
+    params: { session_id: sessionId, text: payload },
+  }) as Promise<void>;
+}
+
+/**
+ * Send raw bytes to a session verbatim — no newline handling. Used by the PTY
+ * terminal pane, where xterm keystrokes (including control codes) must reach the
+ * child process exactly as typed.
+ */
+export function sendRawToSession(
+  sessionId: number,
+  data: string,
+): Promise<void> {
+  return invoke("rpc", {
+    method: "session.send",
+    params: { session_id: sessionId, text: data },
   }) as Promise<void>;
 }
 

@@ -3,6 +3,7 @@ import { Button } from "./ui/Button";
 import { StatusDot } from "./ui/StatusDot";
 import { Transcript } from "./Transcript";
 import { Composer } from "./Composer";
+import { TerminalPane } from "./TerminalPane";
 import { useSessions } from "../stores/sessions";
 import { useWorkspaces } from "../stores/workspaces";
 import { interruptSession, sendToSession, startSession } from "../lib/client";
@@ -139,15 +140,23 @@ export function WorkspaceView({
       </header>
 
       {session && state ? (
-        <>
-          <Transcript events={buffer?.events ?? []} />
-          <Composer
-            agent={session.agent}
-            state={state}
-            onSend={(text) => void sendToSession(session.id, text)}
-            onInterrupt={() => void interruptSession(session.id)}
+        session.adapter === "pty" ? (
+          <TerminalPane
+            key={session.id}
+            sessionId={session.id}
+            events={buffer?.events ?? []}
           />
-        </>
+        ) : (
+          <>
+            <Transcript events={buffer?.events ?? []} />
+            <Composer
+              agent={session.agent}
+              state={state}
+              onSend={(text) => void sendToSession(session.id, text)}
+              onInterrupt={() => void interruptSession(session.id)}
+            />
+          </>
+        )
       ) : (
         <StartBlock workspace={workspace} />
       )}
