@@ -603,7 +603,7 @@ mod tests {
     fn write_fake_claude(dir: &std::path::Path) -> std::path::PathBuf {
         let script = dir.join("fake-claude.sh");
         std::fs::write(&script, format!(r#"#!/bin/sh
-printf '%%s\n' "$@" > "{out}/args.txt"
+printf '%s\n' "$@" > "{out}/args.txt"
 echo '{{"type":"system","subtype":"init","session_id":"sess-fake-1","model":"claude-fable-5"}}'
 while read -r _line; do
   echo '{{"type":"assistant","message":{{"model":"claude-fable-5","content":[{{"type":"text","text":"hello from fake"}}],"usage":{{"input_tokens":1,"output_tokens":2}}}}}}'
@@ -866,7 +866,7 @@ mod tests {
     fn write_fake_codex(dir: &std::path::Path) -> std::path::PathBuf {
         let script = dir.join("fake-codex.sh");
         std::fs::write(&script, format!(r#"#!/bin/sh
-printf '%%s\n' "$*" >> "{out}/calls.log"
+printf '%s\n' "$*" >> "{out}/calls.log"
 echo '{{"type":"thread.started","thread_id":"thread-fake-9"}}'
 echo '{{"type":"turn.started"}}'
 echo '{{"type":"item.completed","item":{{"id":"item_0","type":"agent_message","text":"codex says hi"}}}}'
@@ -1152,7 +1152,7 @@ Add an end-to-end routing test in `crates/helm-core/src/engine.rs` tests (struct
         std::fs::write(&script, format!(r#"#!/bin/sh
 echo '{{"type":"system","subtype":"init","session_id":"sess-route-1","model":"m"}}'
 while read -r line; do
-  printf '%%s' "$line" > "{out}/stdin-line.txt"
+  printf '%s' "$line" > "{out}/stdin-line.txt"
   echo '{{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.001,"usage":{{"input_tokens":1,"output_tokens":1}},"session_id":"sess-route-1"}}'
 done
 "#, out = dir.path().display())).unwrap();
