@@ -94,5 +94,3 @@ adapter = "pty"
 Every `session.send` snapshots the worktree first (the `"before turn"` checkpoint you
 see in `checkpoint.list`) — one-click undo for anything an agent does. Restore any
 snapshot with `checkpoint.restore` (`{"checkpoint_id":1}`).
-</content>
-</invoke>
