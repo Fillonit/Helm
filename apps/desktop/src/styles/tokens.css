@@ -11,6 +11,9 @@
   --text-faint: #63666E;
   --accent: #2DD4BF;
   --accent-dim: #134E48;
+  --accent-hover: #3BE0CB;
+  --accent-active: #28BFAC;
+  --accent-contrast: #06251F;
   --status-running: #2DD4BF;
   --status-waiting: #F5B84B;
   --status-review: #A78BFA;
@@ -32,6 +35,9 @@
   --color-ink-3: var(--text-faint);
   --color-accent: var(--accent);
   --color-accent-dim: var(--accent-dim);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-active: var(--accent-active);
+  --color-accent-contrast: var(--accent-contrast);
   --font-ui: var(--font-ui);
   --font-mono: var(--font-mono);
 }

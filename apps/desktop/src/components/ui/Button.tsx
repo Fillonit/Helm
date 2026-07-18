@@ -8,7 +8,8 @@ type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
 const base =
   "inline-flex items-center gap-1.5 rounded-md font-medium transition-colors duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-default select-none";
 const variants = {
-  primary: "bg-accent text-[#06251F] hover:bg-[#3BE0CB] active:bg-[#28BFAC]",
+  primary:
+    "bg-accent text-accent-contrast hover:bg-accent-hover active:bg-accent-active",
   ghost: "text-ink-2 hover:text-ink hover:bg-raised border border-transparent",
   danger:
     "text-[var(--status-error)] hover:bg-[color-mix(in_srgb,var(--status-error)_10%,transparent)] border border-transparent",
