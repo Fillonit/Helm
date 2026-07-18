@@ -104,3 +104,72 @@ async fn malformed_line_gets_invalid_request_error() {
     let resp: RpcResponse = serde_json::from_str(&line).unwrap();
     assert_eq!(resp.error.unwrap().code, helm_protocol::ERR_INVALID_REQUEST);
 }
+
+use helm_protocol::ServerMessage;
+
+#[tokio::test]
+async fn subscribe_delivers_backlog_then_live_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = temp_repo();
+
+    // Build engine directly so we can emit events server-side.
+    let engine =
+        Arc::new(helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt")).unwrap());
+    let sock = dir.path().join("helmd.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    tokio::spawn(helmd::server::serve(engine.clone(), listener));
+
+    let p = engine
+        .create_project("demo", &repo.path().to_string_lossy(), "main", None)
+        .unwrap();
+    let w = engine.create_workspace(p.id, "sub").await.unwrap();
+    let s = engine
+        .create_session(w.id, "claude-code", helm_protocol::AdapterMode::Structured)
+        .unwrap();
+    engine
+        .emit(
+            s.id,
+            helm_protocol::SessionEvent::Message {
+                role: "user".into(),
+                text: "backlog".into(),
+            },
+        )
+        .unwrap();
+
+    let mut c = BufReader::new(UnixStream::connect(&sock).await.unwrap());
+    let resp = call(
+        &mut c,
+        1,
+        "events.subscribe",
+        serde_json::json!({
+            "session_id": s.id, "after_seq": 0
+        }),
+    )
+    .await;
+    assert_eq!(resp.result.unwrap()["subscribed"], true);
+
+    // Backlog event arrives first.
+    let mut line = String::new();
+    c.read_line(&mut line).await.unwrap();
+    let ServerMessage::Push(push) = serde_json::from_str::<ServerMessage>(&line).unwrap() else {
+        panic!("expected push, got: {line}");
+    };
+    assert_eq!(push.event.seq, 1);
+
+    // Then a live event.
+    engine
+        .emit(
+            s.id,
+            helm_protocol::SessionEvent::Message {
+                role: "user".into(),
+                text: "live".into(),
+            },
+        )
+        .unwrap();
+    line.clear();
+    c.read_line(&mut line).await.unwrap();
+    let ServerMessage::Push(push) = serde_json::from_str::<ServerMessage>(&line).unwrap() else {
+        panic!("expected push, got: {line}");
+    };
+    assert_eq!(push.event.seq, 2);
+}

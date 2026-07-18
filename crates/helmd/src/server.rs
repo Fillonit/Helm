@@ -47,6 +47,12 @@ async fn handle_connection(engine: Arc<Engine>, stream: UnixStream) -> anyhow::R
         let response = match serde_json::from_str::<RpcRequest>(&line) {
             Ok(req) => {
                 let id = req.id;
+                if req.method == "events.subscribe" {
+                    // Special-cased so the outbound order is guaranteed:
+                    // response first, then backlog pushes, then live pushes.
+                    subscribe_and_respond(engine.clone(), out_tx.clone(), &req);
+                    continue;
+                }
                 match dispatch(&engine, &req).await {
                     Ok(result) => RpcResponse {
                         id,
@@ -74,6 +80,84 @@ async fn handle_connection(engine: Arc<Engine>, stream: UnixStream) -> anyhow::R
     drop(out_tx);
     let _ = writer.await;
     Ok(())
+}
+
+fn subscribe_and_respond(
+    engine: Arc<Engine>,
+    out_tx: mpsc::UnboundedSender<String>,
+    req: &RpcRequest,
+) {
+    let session_filter = req.params["session_id"].as_i64();
+    let after_seq = req.params["after_seq"].as_i64().unwrap_or(0);
+
+    // Subscribe BEFORE reading the backlog so no event falls in the gap;
+    // seq dedupe below handles any overlap.
+    let mut rx = engine.subscribe();
+
+    let backlog = match session_filter {
+        Some(sid) => match engine.events_since(sid, after_seq) {
+            Ok(events) => events,
+            Err(e) => {
+                let resp = RpcResponse {
+                    id: req.id,
+                    result: None,
+                    error: Some(engine_err(e)),
+                };
+                let _ = out_tx.send(serde_json::to_string(&resp).unwrap());
+                return;
+            }
+        },
+        None => Vec::new(),
+    };
+
+    // 1. Response line.
+    let resp = RpcResponse {
+        id: req.id,
+        result: Some(json!({ "subscribed": true })),
+        error: None,
+    };
+    let _ = out_tx.send(serde_json::to_string(&resp).unwrap());
+    // 2. Backlog pushes.
+    let mut last_seq: i64 = backlog.last().map(|e| e.seq).unwrap_or(after_seq);
+    for env in &backlog {
+        let _ = push(&out_tx, env);
+    }
+    // 3. Live pushes.
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(env) => {
+                    if let Some(sid) = session_filter {
+                        if env.session_id != sid || env.seq <= last_seq {
+                            continue;
+                        }
+                        last_seq = env.seq;
+                    }
+                    if push(&out_tx, &env).is_err() {
+                        break; // client gone
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if let Some(sid) = session_filter {
+                        if let Ok(missed) = engine.events_since(sid, last_seq) {
+                            for env in missed {
+                                last_seq = env.seq;
+                                if push(&out_tx, &env).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+fn push(out_tx: &mpsc::UnboundedSender<String>, env: &EventEnvelope) -> Result<(), ()> {
+    let msg = serde_json::to_string(&EventPush { event: env.clone() }).map_err(|_| ())?;
+    out_tx.send(msg).map_err(|_| ())
 }
 
 fn engine_err(e: CoreError) -> RpcError {
