@@ -270,13 +270,6 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
                 .map_err(engine_err)?;
             Ok(Value::Null)
         }
-        "workspace.diff_stat" => {
-            let (additions, deletions) = engine
-                .workspace_diff_stat(field_i64(p, "workspace_id")?)
-                .await
-                .map_err(engine_err)?;
-            Ok(json!({ "additions": additions, "deletions": deletions }))
-        }
         "workspace.changed_files" => {
             let files = engine
                 .workspace_changed_files(field_i64(p, "workspace_id")?)

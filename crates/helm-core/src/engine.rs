@@ -51,6 +51,9 @@ impl Engine {
         project_id: i64,
         name: &str,
     ) -> Result<Workspace, CoreError> {
+        if name.trim().is_empty() {
+            return Err(CoreError::Setup("workspace name cannot be empty".into()));
+        }
         let project = self.store.get_project(project_id)?;
         let branch = format!("helm/{name}");
         let wt_path = self
@@ -85,13 +88,6 @@ impl Engine {
             .await?;
         self.store
             .set_workspace_status(workspace_id, WorkspaceStatus::Archived)
-    }
-
-    pub async fn workspace_diff_stat(&self, workspace_id: i64) -> Result<(u32, u32), CoreError> {
-        let workspace = self.store.get_workspace(workspace_id)?;
-        self.worktrees
-            .diff_stat(Path::new(&workspace.worktree_path), &workspace.base_branch)
-            .await
     }
 
     pub async fn workspace_changed_files(
@@ -397,6 +393,20 @@ mod tests {
         let wt = std::path::Path::new(&w.worktree_path);
         assert!(wt.join("README.md").exists());
         assert!(wt.join("setup-marker.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn create_workspace_rejects_empty_name() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine();
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+
+        let result = engine.create_workspace(p.id, "   ").await;
+        assert!(matches!(result, Err(CoreError::Setup(_))));
+        // No worktree or row is created for an invalid name.
+        assert_eq!(engine.list_workspaces(p.id).unwrap().len(), 0);
     }
 
     #[tokio::test]
