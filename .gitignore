@@ -1,0 +1,13 @@
+# Claude Code session artifacts
+.claude/*.lock
+.claude/scheduled_tasks.lock
+
+# OS
+.DS_Store
+
+# Node
+node_modules/
+dist/
+
+# Rust
+target/
