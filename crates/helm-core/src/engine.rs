@@ -9,6 +9,7 @@ pub struct Engine {
     store: Store,
     bus: EventBus,
     worktrees: WorktreeManager,
+    emit_lock: std::sync::Mutex<()>,
 }
 
 impl Engine {
@@ -17,6 +18,7 @@ impl Engine {
             store: Store::open(db_path)?,
             bus: EventBus::new(),
             worktrees: WorktreeManager::new(worktree_root),
+            emit_lock: std::sync::Mutex::new(()),
         })
     }
 
@@ -98,7 +100,9 @@ impl Engine {
     }
 
     /// The single write path for session events: persist, then broadcast.
+    /// The lock makes persist+publish atomic so bus order always matches seq order.
     pub fn emit(&self, session_id: i64, event: SessionEvent) -> Result<EventEnvelope, CoreError> {
+        let _guard = self.emit_lock.lock().unwrap();
         let env = self.store.append_event(session_id, &event)?;
         self.bus.publish(env.clone());
         Ok(env)
@@ -234,6 +238,47 @@ mod tests {
         assert_eq!(env.seq, 1);
         assert_eq!(rx.recv().await.unwrap(), env);
         assert_eq!(engine.events_since(s.id, 0).unwrap(), vec![env]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_emits_broadcast_in_seq_order() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine();
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "c").await.unwrap();
+        let s = engine
+            .create_session(w.id, "claude-code", AdapterMode::Structured)
+            .unwrap();
+
+        let mut rx = engine.subscribe();
+        let engine = std::sync::Arc::new(engine);
+        let mut handles = Vec::new();
+        for i in 0..50 {
+            let e = engine.clone();
+            let sid = s.id;
+            handles.push(tokio::task::spawn_blocking(move || {
+                e.emit(
+                    sid,
+                    SessionEvent::Message {
+                        role: "assistant".into(),
+                        text: format!("m{i}"),
+                    },
+                )
+                .unwrap();
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+
+        let mut last = 0;
+        for _ in 0..50 {
+            let env = rx.recv().await.unwrap();
+            assert_eq!(env.seq, last + 1, "bus order must match seq order");
+            last = env.seq;
+        }
     }
 
     #[tokio::test]
