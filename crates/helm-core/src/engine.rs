@@ -150,6 +150,13 @@ impl Engine {
                 *cost_usd,
             )?;
         }
+        // Status events are the source of truth for a session's state: keep the
+        // session row in sync here so adapters only have to emit (they never
+        // need a separate set_session_state), and the row can never diverge from
+        // the event log the UI renders.
+        if let SessionEvent::Status { state } = &event {
+            self.store.set_session_state(session_id, *state)?;
+        }
         let env = self.store.append_event(session_id, &event)?;
         self.bus.publish(env.clone());
         Ok(env)
@@ -248,12 +255,32 @@ impl Engine {
             .runtime
             .sender_for(session_id)
             .ok_or_else(|| CoreError::NotFound(format!("running session {session_id}")))?;
-        // Checkpoint before every turn — agent-agnostic safety net.
         let session = self.store.get_session(session_id)?;
         let workspace = self.store.get_workspace(session.workspace_id)?;
-        let sha = checkpoint::snapshot(Path::new(&workspace.worktree_path)).await?;
-        self.store
-            .create_checkpoint(workspace.id, &sha, "before turn")?;
+
+        // Checkpoint before an agent turn — but ONLY for structured agents. A
+        // PTY session's sends are raw terminal keystrokes, not turns; snapshotting
+        // per keystroke would be absurd and would break typing. The snapshot is a
+        // best-effort safety net: if git can't snapshot (e.g. a detached/broken
+        // worktree), record a note in the transcript and still deliver the turn
+        // rather than blocking the agent.
+        if session.adapter == AdapterMode::Structured {
+            match checkpoint::snapshot(Path::new(&workspace.worktree_path)).await {
+                Ok(sha) => {
+                    self.store
+                        .create_checkpoint(workspace.id, &sha, "before turn")?;
+                }
+                Err(e) => {
+                    let _ = self.emit(
+                        session_id,
+                        SessionEvent::Message {
+                            role: "system".into(),
+                            text: format!("checkpoint skipped: {e}"),
+                        },
+                    );
+                }
+            }
+        }
 
         // Send bytes verbatim for both adapters — newline ownership belongs to
         // callers. PTY line-sends (the Composer path) append "\n" client-side;
@@ -536,7 +563,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn start_send_checkpoint_and_done_lifecycle() {
+    async fn start_send_and_done_lifecycle_pty() {
         let repo = temp_repo();
         let (_dir, engine) = temp_engine_with(cat_config());
         let p = engine
@@ -551,10 +578,9 @@ mod tests {
             .send_to_session(session.id, "ping-pong\n")
             .await
             .unwrap();
-        // send created a checkpoint
-        let cps = engine.checkpoints(w.id).await.unwrap();
-        assert_eq!(cps.len(), 1);
-        assert_eq!(cps[0].reason, "before turn");
+        // A PTY session's sends are raw terminal input, not agent turns, so they
+        // must NOT create checkpoints (that is a structured-agent concern).
+        assert_eq!(engine.checkpoints(w.id).await.unwrap().len(), 0);
 
         engine.send_to_session(session.id, "\u{4}").await.unwrap(); // EOF -> cat exits 0
 
@@ -779,18 +805,52 @@ done
     #[tokio::test]
     async fn restore_checkpoint_reverts_worktree_file() {
         let repo = temp_repo();
-        let (_dir, engine) = temp_engine_with(cat_config());
+        let dir = tempfile::tempdir().unwrap();
+        // A structured fake agent — only structured turns create checkpoints.
+        let script = dir.path().join("fake-claude.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m"}'
+while read -r _line; do
+  echo '{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1},"session_id":"s"}'
+done
+"#,
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let (_edir, engine) = temp_engine_with(crate::HelmConfig {
+            agents: vec![crate::AgentDef {
+                name: "claude".into(),
+                command: script.to_string_lossy().to_string(),
+                args: vec![],
+                adapter: AdapterMode::Structured,
+            }],
+        });
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
         let w = engine.create_workspace(p.id, "restore").await.unwrap();
         let wt = std::path::PathBuf::from(&w.worktree_path);
-        let session = engine.start_session(w.id, "cat").await.unwrap();
+        let session = engine.start_session(w.id, "claude").await.unwrap();
 
         std::fs::write(wt.join("work.txt"), "good state\n").unwrap();
-        engine.send_to_session(session.id, "turn1\n").await.unwrap(); // checkpoint captures good state
-        std::fs::write(wt.join("work.txt"), "agent broke it\n").unwrap();
+        engine.send_to_session(session.id, "turn1").await.unwrap(); // checkpoint captures good state
 
+        // Wait for the checkpoint to land (snapshot is async within the turn).
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while engine.checkpoints(w.id).await.unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        std::fs::write(wt.join("work.txt"), "agent broke it\n").unwrap();
         let cp = &engine.checkpoints(w.id).await.unwrap()[0];
         engine.restore_checkpoint(cp.id).await.unwrap();
         assert_eq!(

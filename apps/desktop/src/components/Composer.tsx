@@ -68,10 +68,12 @@ export function Composer({
     setError(null);
     try {
       await onSend(pending);
-    } catch {
-      // Restore what the user typed so the message isn't lost on failure.
+    } catch (err) {
+      // Restore what the user typed so the message isn't lost on failure, and
+      // surface the daemon's actual reason (not a misleading connection guess).
       setText(pending);
-      setError("Couldn't send — check the connection and try again.");
+      const reason = typeof err === "string" ? err : (err as Error)?.message;
+      setError(reason ? `Couldn't send: ${reason}` : "Couldn't send.");
     }
   };
 

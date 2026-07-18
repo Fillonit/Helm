@@ -527,7 +527,8 @@ async fn full_session_lifecycle_over_socket() {
     .await;
     assert!(sent.error.is_none());
 
-    // send created a checkpoint
+    // A PTY session's sends are raw terminal input, not agent turns, so no
+    // checkpoint is created (that is a structured-agent concern).
     let cps = call(
         &mut c,
         5,
@@ -535,7 +536,7 @@ async fn full_session_lifecycle_over_socket() {
         serde_json::json!({"workspace_id": wid}),
     )
     .await;
-    assert_eq!(cps.result.unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(cps.result.unwrap().as_array().unwrap().len(), 0);
 
     // PTY echo eventually lands in the event log
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -585,13 +586,44 @@ async fn full_session_lifecycle_over_socket() {
     assert_eq!(unknown_agent.error.unwrap().code, helm_protocol::ERR_ENGINE);
 }
 
+// A structured fake agent: only structured turns create checkpoints.
+fn fake_claude_config(dir: &std::path::Path) -> helm_core::HelmConfig {
+    let script = dir.join("fake-claude.sh");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m"}'
+while read -r _line; do
+  echo '{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1},"session_id":"s"}'
+done
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+    helm_core::HelmConfig {
+        agents: vec![helm_core::AgentDef {
+            name: "claude".into(),
+            command: script.to_string_lossy().to_string(),
+            args: vec![],
+            adapter: helm_protocol::AdapterMode::Structured,
+        }],
+    }
+}
+
 #[tokio::test]
 async fn checkpoint_restore_over_socket() {
     let dir = tempfile::tempdir().unwrap();
     let repo = temp_repo();
     let engine = Arc::new(
-        helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt"), cat_config())
-            .unwrap(),
+        helm_core::Engine::new(
+            &dir.path().join("db"),
+            dir.path().join("wt"),
+            fake_claude_config(dir.path()),
+        )
+        .unwrap(),
     );
     let sock = dir.path().join("helmd.sock");
     let listener = UnixListener::bind(&sock).unwrap();
@@ -603,10 +635,19 @@ async fn checkpoint_restore_over_socket() {
         .unwrap();
     let w = engine.create_workspace(p.id, "cr").await.unwrap();
     let wt = std::path::PathBuf::from(&w.worktree_path);
-    let session = engine.start_session(w.id, "cat").await.unwrap();
+    let session = engine.start_session(w.id, "claude").await.unwrap();
 
     std::fs::write(wt.join("f.txt"), "keep me\n").unwrap();
     engine.send_to_session(session.id, "turn").await.unwrap();
+    // The structured turn snapshots asynchronously — wait for the checkpoint.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if !engine.checkpoints(w.id).await.unwrap().is_empty() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "no checkpoint within 10s");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     std::fs::write(wt.join("f.txt"), "broken\n").unwrap();
 
     let cps = call(
