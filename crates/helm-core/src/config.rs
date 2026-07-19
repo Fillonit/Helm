@@ -118,7 +118,10 @@ fn curated(name: &str) -> AgentOptions {
     let s = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     match name {
         "claude" => AgentOptions {
-            models: s(&["fable", "opus", "sonnet", "haiku"]),
+            // `opus[1m]` selects Opus with the 1M-context beta (Claude Code's
+            // `[1m]` suffix convention). Overridable in config.toml if the token
+            // ever changes.
+            models: s(&["fable", "opus", "opus[1m]", "sonnet", "haiku"]),
             efforts: s(&["low", "medium", "high", "xhigh", "max"]),
             default_model: Some("fable".into()),
             default_effort: Some("high".into()),
@@ -210,7 +213,10 @@ adapter = "pty"
     fn curated_options_when_config_silent() {
         let cfg = HelmConfig::default();
         let claude = cfg.agent_options("claude");
-        assert_eq!(claude.models, vec!["fable", "opus", "sonnet", "haiku"]);
+        assert_eq!(
+            claude.models,
+            vec!["fable", "opus", "opus[1m]", "sonnet", "haiku"]
+        );
         assert_eq!(
             claude.efforts,
             vec!["low", "medium", "high", "xhigh", "max"]
