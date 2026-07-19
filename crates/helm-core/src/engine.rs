@@ -416,6 +416,10 @@ mod tests {
                 command: "cat".into(),
                 args: vec![],
                 adapter: AdapterMode::Pty,
+                models: vec![],
+                efforts: vec![],
+                default_model: None,
+                default_effort: None,
             }],
         }
     }
@@ -624,6 +628,10 @@ mod tests {
                 command: "mystery".into(),
                 args: vec![],
                 adapter: AdapterMode::Structured,
+                models: vec![],
+                efforts: vec![],
+                default_model: None,
+                default_effort: None,
             }],
         });
         let p2 = engine2
@@ -668,6 +676,10 @@ done
                 command: script.to_string_lossy().to_string(),
                 args: vec![],
                 adapter: AdapterMode::Structured,
+                models: vec![],
+                efforts: vec![],
+                default_model: None,
+                default_effort: None,
             }],
         });
         let p = engine
@@ -720,6 +732,10 @@ done
                 command: "sh".into(),
                 args: vec!["-c".into(), "sleep 300".into()],
                 adapter: AdapterMode::Pty,
+                models: vec![],
+                efforts: vec![],
+                default_model: None,
+                default_effort: None,
             }],
         });
         let p = engine
@@ -829,6 +845,10 @@ done
                 command: script.to_string_lossy().to_string(),
                 args: vec![],
                 adapter: AdapterMode::Structured,
+                models: vec![],
+                efforts: vec![],
+                default_model: None,
+                default_effort: None,
             }],
         });
         let p = engine

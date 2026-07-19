@@ -10,6 +10,14 @@ pub struct AgentDef {
     #[serde(default)]
     pub args: Vec<String>,
     pub adapter: AdapterMode,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25,6 +33,10 @@ impl Default for HelmConfig {
             command: name.into(),
             args: Vec::new(),
             adapter: AdapterMode::Structured,
+            models: Vec::new(),
+            efforts: Vec::new(),
+            default_model: None,
+            default_effort: None,
         };
         // A "Terminal" tab is just `session.start(workspace, "shell")`; resolve
         // the user's login shell at config load, falling back to zsh on macOS.
@@ -33,6 +45,10 @@ impl Default for HelmConfig {
             command: std::env::var("SHELL").unwrap_or_else(|_| "zsh".into()),
             args: vec!["-l".into()],
             adapter: AdapterMode::Pty,
+            models: Vec::new(),
+            efforts: Vec::new(),
+            default_model: None,
+            default_effort: None,
         };
         HelmConfig {
             agents: vec![builtin("claude"), builtin("codex"), shell],
@@ -62,6 +78,63 @@ impl HelmConfig {
 
     pub fn agent(&self, name: &str) -> Option<&AgentDef> {
         self.agents.iter().find(|a| a.name == name)
+    }
+
+    /// Resolve the model/effort options for an agent, filling curated
+    /// defaults for any field the `AgentDef` leaves empty. Unknown/pty
+    /// agents yield all-empty options.
+    pub fn agent_options(&self, name: &str) -> AgentOptions {
+        let fallback = curated(name);
+        match self.agent(name) {
+            Some(def) => AgentOptions {
+                models: if def.models.is_empty() {
+                    fallback.models
+                } else {
+                    def.models.clone()
+                },
+                efforts: if def.efforts.is_empty() {
+                    fallback.efforts
+                } else {
+                    def.efforts.clone()
+                },
+                default_model: def.default_model.clone().or(fallback.default_model),
+                default_effort: def.default_effort.clone().or(fallback.default_effort),
+            },
+            None => fallback,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentOptions {
+    pub models: Vec<String>,
+    pub efforts: Vec<String>,
+    pub default_model: Option<String>,
+    pub default_effort: Option<String>,
+}
+
+/// Curated fallback options by agent name (used when config leaves a field empty).
+fn curated(name: &str) -> AgentOptions {
+    let s = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    match name {
+        "claude" => AgentOptions {
+            models: s(&["fable", "opus", "sonnet", "haiku"]),
+            efforts: s(&["low", "medium", "high", "xhigh", "max"]),
+            default_model: Some("fable".into()),
+            default_effort: Some("high".into()),
+        },
+        "codex" => AgentOptions {
+            models: s(&["gpt-5-codex", "gpt-5"]),
+            efforts: s(&["low", "medium", "high"]),
+            default_model: Some("gpt-5-codex".into()),
+            default_effort: Some("medium".into()),
+        },
+        _ => AgentOptions {
+            models: Vec::new(),
+            efforts: Vec::new(),
+            default_model: None,
+            default_effort: None,
+        },
     }
 }
 
@@ -131,5 +204,50 @@ adapter = "pty"
             HelmConfig::load(&path),
             Err(crate::CoreError::Setup(_))
         ));
+    }
+
+    #[test]
+    fn curated_options_when_config_silent() {
+        let cfg = HelmConfig::default();
+        let claude = cfg.agent_options("claude");
+        assert_eq!(claude.models, vec!["fable", "opus", "sonnet", "haiku"]);
+        assert_eq!(
+            claude.efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(claude.default_model.as_deref(), Some("fable"));
+        assert_eq!(claude.default_effort.as_deref(), Some("high"));
+        let codex = cfg.agent_options("codex");
+        assert_eq!(codex.models, vec!["gpt-5-codex", "gpt-5"]);
+        assert_eq!(codex.default_effort.as_deref(), Some("medium"));
+        // pty / unknown agents get no options
+        assert!(cfg.agent_options("shell").models.is_empty());
+        assert!(cfg.agent_options("nope").models.is_empty());
+    }
+
+    #[test]
+    fn config_overrides_curated_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+[[agents]]
+name = "claude"
+command = "claude"
+adapter = "structured"
+models = ["opus", "sonnet"]
+default_model = "opus"
+default_effort = "max"
+"#,
+        )
+        .unwrap();
+        let cfg = HelmConfig::load(&path).unwrap();
+        let o = cfg.agent_options("claude");
+        assert_eq!(o.models, vec!["opus", "sonnet"]);
+        assert_eq!(o.default_model.as_deref(), Some("opus"));
+        assert_eq!(o.default_effort.as_deref(), Some("max"));
+        // efforts not specified -> curated fallback
+        assert_eq!(o.efforts, vec!["low", "medium", "high", "xhigh", "max"]);
     }
 }

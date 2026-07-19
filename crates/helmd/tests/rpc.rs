@@ -471,6 +471,10 @@ fn cat_config() -> helm_core::HelmConfig {
             command: "cat".into(),
             args: vec![],
             adapter: helm_protocol::AdapterMode::Pty,
+            models: vec![],
+            efforts: vec![],
+            default_model: None,
+            default_effort: None,
         }],
     }
 }
@@ -609,6 +613,10 @@ done
             command: script.to_string_lossy().to_string(),
             args: vec![],
             adapter: helm_protocol::AdapterMode::Structured,
+            models: vec![],
+            efforts: vec![],
+            default_model: None,
+            default_effort: None,
         }],
     }
 }
@@ -645,7 +653,10 @@ async fn checkpoint_restore_over_socket() {
         if !engine.checkpoints(w.id).await.unwrap().is_empty() {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "no checkpoint within 10s");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no checkpoint within 10s"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     std::fs::write(wt.join("f.txt"), "broken\n").unwrap();
@@ -700,6 +711,10 @@ done
             command: script.to_string_lossy().to_string(),
             args: vec![],
             adapter: helm_protocol::AdapterMode::Structured,
+            models: vec![],
+            efforts: vec![],
+            default_model: None,
+            default_effort: None,
         }],
     };
     let engine = Arc::new(
