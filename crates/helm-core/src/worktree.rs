@@ -56,7 +56,24 @@ impl WorktreeManager {
         worktree_path: &Path,
     ) -> Result<(), CoreError> {
         let wt_str = worktree_path.to_string_lossy();
-        git::run(repo_path, &["worktree", "remove", "--force", &wt_str]).await?;
+        // Preferred path: git removes the registered worktree.
+        if git::run(repo_path, &["worktree", "remove", "--force", &wt_str])
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+        // Git refused — most often because the worktree's admin link is stale,
+        // so git no longer recognizes the path as a working tree ("… is not a
+        // working tree"). Archive is user-confirmed and discards the worktree,
+        // so reach the same end state directly: drop stale registrations, then
+        // delete the leftover directory if it's still on disk. The fs delete is
+        // guarded to our own worktree root so a bad path can't escape it.
+        let _ = git::run(repo_path, &["worktree", "prune"]).await;
+        if worktree_path.starts_with(&self.root) && worktree_path.exists() {
+            std::fs::remove_dir_all(worktree_path)
+                .map_err(|e| CoreError::Git(format!("cannot remove worktree dir: {e}")))?;
+        }
         Ok(())
     }
 
@@ -234,6 +251,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(branch, "helm/feat-x");
+    }
+
+    #[tokio::test]
+    async fn remove_force_clears_worktree_git_refuses() {
+        // A leftover worktree directory under our root that git does NOT track
+        // (stale/unregistered) — `git worktree remove` fails with "is not a
+        // working tree". remove_force must still reach the goal state.
+        let repo = temp_repo();
+        let root = tempfile::tempdir().unwrap();
+        let mgr = WorktreeManager::new(root.path().to_path_buf());
+        let orphan = root.path().join("helm-orphan");
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::write(orphan.join("work.txt"), "uncommitted\n").unwrap();
+
+        // Sanity: plain git removal of this path fails.
+        assert!(crate::git::run(
+            repo.path(),
+            &["worktree", "remove", "--force", &orphan.to_string_lossy()],
+        )
+        .await
+        .is_err());
+
+        // remove_force succeeds anyway and the directory is gone.
+        mgr.remove_force(repo.path(), &orphan).await.unwrap();
+        assert!(!orphan.exists());
     }
 
     #[tokio::test]
