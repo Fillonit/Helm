@@ -5,6 +5,9 @@ use serde_json::Value;
 /// Pure: no I/O. Unknown or malformed lines produce zero events.
 pub struct ClaudeParser {
     model: Option<String>,
+    /// Claude Code reports `total_cost_usd` cumulatively for the process, so we
+    /// track the last value and emit each turn's incremental cost.
+    last_total_cost: f64,
 }
 
 #[derive(Debug, Default)]
@@ -16,7 +19,10 @@ pub struct ClaudeParsed {
 
 impl ClaudeParser {
     pub fn new() -> Self {
-        ClaudeParser { model: None }
+        ClaudeParser {
+            model: None,
+            last_total_cost: 0.0,
+        }
     }
 
     pub fn parse_line(&mut self, line: &str) -> ClaudeParsed {
@@ -65,12 +71,22 @@ impl ClaudeParser {
             Some("result") => {
                 out.turn_ended = true;
                 out.session_id = v["session_id"].as_str().map(String::from);
-                if let Some(cost_usd) = v["total_cost_usd"].as_f64() {
+                if let Some(total) = v["total_cost_usd"].as_f64() {
+                    // Per-turn cost = cumulative delta (guarded non-negative).
+                    let turn_cost = (total - self.last_total_cost).max(0.0);
+                    self.last_total_cost = total;
+                    // "Input" reflects every token the model processed this turn:
+                    // fresh input + cache-creation + cache-read. Showing only the
+                    // uncached `input_tokens` made the cost look impossible.
+                    let usage = &v["usage"];
+                    let input_tokens = usage["input_tokens"].as_u64().unwrap_or(0)
+                        + usage["cache_creation_input_tokens"].as_u64().unwrap_or(0)
+                        + usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
                     out.events.push(SessionEvent::Cost {
                         model: self.model.clone().unwrap_or_default(),
-                        input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
-                        output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
-                        cost_usd,
+                        input_tokens,
+                        output_tokens: usage["output_tokens"].as_u64().unwrap_or(0),
+                        cost_usd: turn_cost,
                     });
                 }
             }
@@ -142,6 +158,41 @@ mod tests {
         assert_eq!(cost.0, "claude-fable-5");
         assert!(cost.1 > 0.0);
         assert!(cost.2 > 0);
+    }
+
+    #[test]
+    fn cost_is_per_turn_delta_and_input_includes_cache_tokens() {
+        let cost_of = |r: &ClaudeParsed| -> (f64, u64) {
+            r.events
+                .iter()
+                .find_map(|e| match e {
+                    SessionEvent::Cost {
+                        cost_usd,
+                        input_tokens,
+                        ..
+                    } => Some((*cost_usd, *input_tokens)),
+                    _ => None,
+                })
+                .expect("cost event")
+        };
+        let mut p = ClaudeParser::new();
+        p.parse_line(
+            r#"{"type":"system","subtype":"init","model":"claude-fable-5","session_id":"s"}"#,
+        );
+        // Turn 1: cumulative total 0.30; input = 2 fresh + 10000 cache-create + 500 cache-read.
+        let r1 = p.parse_line(
+            r#"{"type":"result","subtype":"success","total_cost_usd":0.30,"usage":{"input_tokens":2,"cache_creation_input_tokens":10000,"cache_read_input_tokens":500,"output_tokens":127},"session_id":"s"}"#,
+        );
+        let (c1, in1) = cost_of(&r1);
+        assert!((c1 - 0.30).abs() < 1e-9, "turn 1 cost {c1}");
+        assert_eq!(in1, 10502, "input sums fresh + cache tokens");
+        // Turn 2: cumulative 0.50 -> per-turn delta 0.20.
+        let r2 = p.parse_line(
+            r#"{"type":"result","subtype":"success","total_cost_usd":0.50,"usage":{"input_tokens":5,"cache_read_input_tokens":11000,"output_tokens":80},"session_id":"s"}"#,
+        );
+        let (c2, in2) = cost_of(&r2);
+        assert!((c2 - 0.20).abs() < 1e-9, "turn 2 delta {c2}");
+        assert_eq!(in2, 11005);
     }
 
     #[test]
