@@ -180,7 +180,7 @@ export function ModelPicker({
   if (!options || options.models.length === 0) return null;
 
   return (
-    <div className="flex h-8 items-stretch overflow-hidden rounded-[var(--r)] border border-line bg-panel shadow-[inset_0_1px_0_var(--hl)]">
+    <div className="flex h-8 items-stretch rounded-[var(--r)] border border-line bg-panel shadow-[inset_0_1px_0_var(--hl)]">
       <Dropdown
         label="Model"
         value={model}
