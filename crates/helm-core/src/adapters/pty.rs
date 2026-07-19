@@ -2,10 +2,10 @@ use super::AdapterMsg;
 use crate::{CoreError, Engine};
 use base64::Engine as _;
 use helm_protocol::{SessionEvent, SessionState};
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 enum PtyOut {
@@ -40,6 +40,9 @@ pub fn spawn(
     let mut cmd = CommandBuilder::new(&command);
     cmd.args(&args);
     cmd.cwd(&worktree);
+    // Advertise a capable terminal so full-screen TUIs use colors + box drawing.
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
     let mut child = pair
         .slave
         .spawn_command(cmd)
@@ -55,6 +58,9 @@ pub fn spawn(
         .take_writer()
         .map_err(|e| CoreError::Setup(format!("pty writer: {e}")))?;
     let mut killer = child.clone_killer();
+    // The master is shared so the control thread can resize it (SIGWINCH) while
+    // the async pump holds it open for the session's lifetime.
+    let master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pair.master));
 
     engine.emit(
         session_id,
@@ -84,7 +90,8 @@ pub fn spawn(
         let _ = out_tx_reader.send(PtyOut::Exited(success));
     });
 
-    // Writer thread: control messages -> PTY writer / killer.
+    // Writer thread: control messages -> PTY writer / killer / resize.
+    let master_ctl = master.clone();
     std::thread::spawn(move || {
         while let Some(msg) = in_rx.blocking_recv() {
             match msg {
@@ -103,16 +110,26 @@ pub fn spawn(
                 AdapterMsg::Kill => {
                     let _ = killer.kill();
                 }
+                AdapterMsg::Resize { cols, rows } => {
+                    if let Ok(m) = master_ctl.lock() {
+                        let _ = m.resize(PtySize {
+                            rows,
+                            cols,
+                            pixel_width: 0,
+                            pixel_height: 0,
+                        });
+                    }
+                }
                 AdapterMsg::SetModelEffort { .. } => {}
             }
         }
         // channel closed: keep master alive until here; dropping writer closes our side
     });
 
-    // Async pump: chunks -> events. Owns `pair.master` so the PTY stays open.
-    let master = pair.master;
+    // Async pump: chunks -> events. Holds the master so the PTY stays open.
+    let master_pump = master;
     tokio::spawn(async move {
-        let _master = master; // keep alive for the duration of the session
+        let _master = master_pump; // keep alive for the duration of the session
         let mut on_exit = Some(on_exit);
         // A failed output emit must not skip terminal delivery: keep draining
         // until `Exited` arrives, just stop emitting further data chunks.

@@ -3,7 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import type { EventEnvelope } from "../lib/protocol";
-import { sendRawToSession } from "../lib/client";
+import { resizeSession, sendRawToSession } from "../lib/client";
 
 /** Resolve a design token to its computed value (xterm renders to canvas and
  * cannot read CSS variables, so the theme is materialised from the tokens). */
@@ -68,9 +68,21 @@ export function TerminalPane({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
-    // With tabs a pane can mount into a zero-sized container; fit throws on a
-    // 0-dimension, so guard the initial fit exactly like the ResizeObserver.
-    if (host.clientWidth > 0 && host.clientHeight > 0) fit.fit();
+
+    // Fit xterm to the container AND tell the daemon PTY the new size, so the
+    // child (e.g. a full-screen TUI) draws at exactly the width xterm renders.
+    // Without this the PTY keeps its spawn-time size and TUIs wrap into noise.
+    let lastCols = 0;
+    let lastRows = 0;
+    const syncSize = (): void => {
+      if (host.clientWidth <= 0 || host.clientHeight <= 0) return;
+      fit.fit(); // throws on a 0-dimension — guarded above
+      if (term.cols === lastCols && term.rows === lastRows) return;
+      lastCols = term.cols;
+      lastRows = term.rows;
+      void resizeSession(sessionId, term.cols, term.rows);
+    };
+    syncSize();
     term.focus();
     termRef.current = term;
 
@@ -78,13 +90,16 @@ export function TerminalPane({
       (data) => void sendRawToSession(sessionId, data),
     );
 
+    // Debounce resize storms (drag-resize) into a single trailing sync.
+    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
     const observer = new ResizeObserver(() => {
-      // The host can be zero-sized mid-layout; fit throws on a 0-dimension.
-      if (host.clientWidth > 0 && host.clientHeight > 0) fit.fit();
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(syncSize, 80);
     });
     observer.observe(host);
 
     return () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
       observer.disconnect();
       dispose.dispose();
       term.dispose();

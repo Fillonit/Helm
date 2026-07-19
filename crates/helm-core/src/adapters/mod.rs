@@ -19,4 +19,8 @@ pub enum AdapterMsg {
         model: Option<String>,
         effort: Option<String>,
     },
+    /// Resize the PTY to match the frontend terminal viewport (cols × rows), so
+    /// full-screen TUIs (e.g. Claude Code) render at the right width. Ignored by
+    /// structured adapters.
+    Resize { cols: u16, rows: u16 },
 }

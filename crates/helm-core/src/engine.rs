@@ -358,6 +358,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Resize a live PTY session to match the frontend terminal viewport. A
+    /// no-op for sessions without a live handle or for structured adapters
+    /// (which ignore `Resize`), so it never errors on a missing/idle session.
+    pub fn resize_session(&self, session_id: i64, cols: u16, rows: u16) -> Result<(), CoreError> {
+        if let Some(tx) = self.runtime.sender_for(session_id) {
+            let _ = tx.send(crate::adapters::AdapterMsg::Resize { cols, rows });
+        }
+        Ok(())
+    }
+
     pub async fn checkpoints(&self, workspace_id: i64) -> Result<Vec<Checkpoint>, CoreError> {
         self.store.list_checkpoints(workspace_id)
     }

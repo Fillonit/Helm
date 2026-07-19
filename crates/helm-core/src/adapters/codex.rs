@@ -47,6 +47,7 @@ pub fn spawn(
                 AdapterMsg::Write(text) => text,
                 AdapterMsg::Interrupt => continue, // nothing running while idle
                 AdapterMsg::SetModelEffort { .. } => continue, // read from store per turn
+                AdapterMsg::Resize { .. } => continue, // PTY-only
                 AdapterMsg::Kill => break 'session,
             };
 
@@ -129,6 +130,7 @@ pub fn spawn(
                             });
                         }
                         Some(AdapterMsg::SetModelEffort { .. }) => {}
+                        Some(AdapterMsg::Resize { .. }) => {}
                     },
                     line = lines.next_line() => match line {
                         Ok(Some(l)) => {

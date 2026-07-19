@@ -116,6 +116,22 @@ export function setSessionModel(
 }
 
 /**
+ * Resize a PTY session's terminal to match the frontend xterm viewport, so
+ * full-screen TUIs render at the right width. No-op server-side for structured
+ * or idle sessions.
+ */
+export function resizeSession(
+  sessionId: number,
+  cols: number,
+  rows: number,
+): Promise<void> {
+  return invoke("rpc", {
+    method: "session.resize",
+    params: { session_id: sessionId, cols, rows },
+  }) as Promise<void>;
+}
+
+/**
  * Send a line of text to a session. The daemon writes the payload verbatim, so
  * newline ownership lives here: PTY sessions are line-buffered and need a
  * trailing "\n" to submit a line, while structured (stream-json) adapters frame

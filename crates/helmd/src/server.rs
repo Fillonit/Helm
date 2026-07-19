@@ -354,6 +354,14 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
                 .map_err(engine_err)?;
             Ok(Value::Null)
         }
+        "session.resize" => {
+            let cols = field_i64(p, "cols")?.clamp(1, 1000) as u16;
+            let rows = field_i64(p, "rows")?.clamp(1, 1000) as u16;
+            engine
+                .resize_session(field_i64(p, "session_id")?, cols, rows)
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
         "checkpoint.list" => {
             let list = engine
                 .checkpoints(field_i64(p, "workspace_id")?)

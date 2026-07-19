@@ -180,6 +180,7 @@ pub fn spawn(
                         effort = e;
                         dirty = true;
                     }
+                    Some(AdapterMsg::Resize { .. }) => {} // PTY-only
                     None => {
                         // All senders dropped: kill once, then stop polling recv.
                         channel_open = false;
