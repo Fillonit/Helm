@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     agent TEXT NOT NULL,
     adapter TEXT NOT NULL,
     state TEXT NOT NULL,
-    resume_token TEXT
+    resume_token TEXT,
+    model TEXT,
+    effort TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
     session_id INTEGER NOT NULL REFERENCES sessions(id),
@@ -68,6 +70,18 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
+        // Idempotent migration for DBs created before model/effort existed: fresh
+        // DBs already have the columns from SCHEMA, existing ones get them here.
+        for col in ["model", "effort"] {
+            let sql = format!("ALTER TABLE sessions ADD COLUMN {col} TEXT");
+            match conn.execute(&sql, []) {
+                Ok(_) => {}
+                // "duplicate column name" -> column already exists on this DB.
+                Err(rusqlite::Error::SqliteFailure(_, Some(msg)))
+                    if msg.contains("duplicate column name") => {}
+                Err(e) => return Err(CoreError::Db(e)),
+            }
+        }
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -93,6 +107,58 @@ impl Store {
             base_branch: base_branch.into(),
             setup_script: setup_script.map(Into::into),
         })
+    }
+
+    /// Rename / re-configure a project. `repo_path` is immutable (worktrees
+    /// derive from it), so only name, base branch, and setup script change.
+    pub fn update_project(
+        &self,
+        id: i64,
+        name: &str,
+        base_branch: &str,
+        setup_script: Option<&str>,
+    ) -> Result<Project, CoreError> {
+        {
+            let conn = self.conn.lock().unwrap();
+            let n = conn.execute(
+                "UPDATE projects SET name = ?1, base_branch = ?2, setup_script = ?3 WHERE id = ?4",
+                rusqlite::params![name, base_branch, setup_script, id],
+            )?;
+            if n == 0 {
+                return Err(CoreError::NotFound(format!("project {id}")));
+            }
+        }
+        self.get_project(id)
+    }
+
+    /// Delete a project and every Helm record under it (workspaces, sessions,
+    /// events, usage, checkpoints). Children go first because foreign keys are
+    /// enforced. The user's real repository and branches are never touched — the
+    /// engine removes only Helm-managed worktrees.
+    pub fn delete_project(&self, id: i64) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        let ws_of_project = "SELECT id FROM workspaces WHERE project_id = ?1";
+        let sess_of_project =
+            format!("SELECT id FROM sessions WHERE workspace_id IN ({ws_of_project})");
+        conn.execute(
+            &format!("DELETE FROM usage WHERE session_id IN ({sess_of_project})"),
+            [id],
+        )?;
+        conn.execute(
+            &format!("DELETE FROM events WHERE session_id IN ({sess_of_project})"),
+            [id],
+        )?;
+        conn.execute(
+            &format!("DELETE FROM sessions WHERE workspace_id IN ({ws_of_project})"),
+            [id],
+        )?;
+        conn.execute(
+            &format!("DELETE FROM checkpoints WHERE workspace_id IN ({ws_of_project})"),
+            [id],
+        )?;
+        conn.execute("DELETE FROM workspaces WHERE project_id = ?1", [id])?;
+        conn.execute("DELETE FROM projects WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>, CoreError> {
@@ -184,11 +250,14 @@ impl Store {
         workspace_id: i64,
         agent: &str,
         adapter: AdapterMode,
+        model: Option<&str>,
+        effort: Option<&str>,
     ) -> Result<Session, CoreError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO sessions (workspace_id, agent, adapter, state) VALUES (?1, ?2, ?3, 'starting')",
-            rusqlite::params![workspace_id, agent, enum_str(&adapter)],
+            "INSERT INTO sessions (workspace_id, agent, adapter, state, model, effort)
+             VALUES (?1, ?2, ?3, 'starting', ?4, ?5)",
+            rusqlite::params![workspace_id, agent, enum_str(&adapter), model, effort],
         )?;
         Ok(Session {
             id: conn.last_insert_rowid(),
@@ -197,13 +266,16 @@ impl Store {
             adapter,
             state: SessionState::Starting,
             resume_token: None,
+            model: model.map(Into::into),
+            effort: effort.map(Into::into),
         })
     }
 
     pub fn get_session(&self, id: i64) -> Result<Session, CoreError> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT id, workspace_id, agent, adapter, state, resume_token FROM sessions WHERE id = ?1",
+            "SELECT id, workspace_id, agent, adapter, state, resume_token, model, effort
+             FROM sessions WHERE id = ?1",
             [id],
             row_to_session,
         )
@@ -216,7 +288,7 @@ impl Store {
     pub fn list_sessions(&self, workspace_id: i64) -> Result<Vec<Session>, CoreError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, workspace_id, agent, adapter, state, resume_token
+            "SELECT id, workspace_id, agent, adapter, state, resume_token, model, effort
              FROM sessions WHERE workspace_id = ?1 ORDER BY id",
         )?;
         let rows = stmt
@@ -234,11 +306,60 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_session_model_effort(
+        &self,
+        id: i64,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET model = ?1, effort = ?2 WHERE id = ?3",
+            rusqlite::params![model, effort, id],
+        )?;
+        Ok(())
+    }
+
+    /// Permanently remove a session and everything that references it. Children
+    /// go first because foreign keys are enforced (`PRAGMA foreign_keys = ON`).
+    pub fn delete_session(&self, id: i64) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM usage WHERE session_id = ?1", [id])?;
+        conn.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
+        conn.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     pub fn set_session_resume_token(&self, id: i64, token: &str) -> Result<(), CoreError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "UPDATE sessions SET resume_token = ?1 WHERE id = ?2",
             rusqlite::params![token, id],
+        )?;
+        Ok(())
+    }
+
+    /// Mark every non-terminal session as interrupted. Called at daemon start:
+    /// such sessions have no live adapter after a restart, so they are orphans.
+    /// Returns the number of rows reconciled.
+    pub fn interrupt_orphaned_sessions(&self) -> Result<usize, CoreError> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE sessions SET state = 'interrupted' \
+             WHERE state NOT IN ('done', 'errored', 'interrupted')",
+            [],
+        )?;
+        Ok(n)
+    }
+
+    /// Mark a workspace's non-terminal sessions interrupted (used on archive,
+    /// when the worktree they run in is being removed).
+    pub fn interrupt_workspace_sessions(&self, workspace_id: i64) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET state = 'interrupted' \
+             WHERE workspace_id = ?1 AND state NOT IN ('done', 'errored', 'interrupted')",
+            [workspace_id],
         )?;
         Ok(())
     }
@@ -422,6 +543,8 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         adapter: enum_from_str(&row.get::<_, String>(3)?),
         state: enum_from_str(&row.get::<_, String>(4)?),
         resume_token: row.get(5)?,
+        model: row.get(6)?,
+        effort: row.get(7)?,
     })
 }
 
@@ -495,6 +618,48 @@ mod tests {
     }
 
     #[test]
+    fn interrupt_orphaned_sessions_reconciles_only_non_terminal() {
+        let (_dir, store) = temp_store();
+        let pid = seeded(&store);
+        let w = store
+            .create_workspace(pid, "a", "helm/a", "/wt/a", "main")
+            .unwrap();
+        // Non-terminal orphans (Starting on create, plus a Running one).
+        let starting = store
+            .create_session(w.id, "claude", AdapterMode::Structured, None, None)
+            .unwrap();
+        let running = store
+            .create_session(w.id, "codex", AdapterMode::Structured, None, None)
+            .unwrap();
+        store
+            .set_session_state(running.id, SessionState::Running)
+            .unwrap();
+        // A terminal session that must be left untouched.
+        let done = store
+            .create_session(w.id, "shell", AdapterMode::Pty, None, None)
+            .unwrap();
+        store
+            .set_session_state(done.id, SessionState::Done)
+            .unwrap();
+
+        let n = store.interrupt_orphaned_sessions().unwrap();
+        assert_eq!(n, 2);
+
+        let by_id = |id: i64| {
+            store
+                .list_sessions(w.id)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap()
+                .state
+        };
+        assert_eq!(by_id(starting.id), SessionState::Interrupted);
+        assert_eq!(by_id(running.id), SessionState::Interrupted);
+        assert_eq!(by_id(done.id), SessionState::Done);
+    }
+
+    #[test]
     fn workspace_lifecycle() {
         let (_dir, store) = temp_store();
         let pid = seeded(&store);
@@ -518,7 +683,7 @@ mod tests {
         let pid = seeded(&store);
         let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
         let s = store
-            .create_session(w.id, "claude-code", AdapterMode::Structured)
+            .create_session(w.id, "claude-code", AdapterMode::Structured, None, None)
             .unwrap();
         assert_eq!(s.state, SessionState::Starting);
         store
@@ -538,10 +703,10 @@ mod tests {
         let pid = seeded(&store);
         let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
         let s1 = store
-            .create_session(w.id, "claude-code", AdapterMode::Structured)
+            .create_session(w.id, "claude-code", AdapterMode::Structured, None, None)
             .unwrap();
         let s2 = store
-            .create_session(w.id, "codex", AdapterMode::Structured)
+            .create_session(w.id, "codex", AdapterMode::Structured, None, None)
             .unwrap();
 
         let e1 = store
@@ -579,7 +744,7 @@ mod tests {
         let pid = seeded(&store);
         let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
         let s = store
-            .create_session(w.id, "claude-code", AdapterMode::Structured)
+            .create_session(w.id, "claude-code", AdapterMode::Structured, None, None)
             .unwrap();
         for i in 0..5 {
             store
@@ -607,7 +772,7 @@ mod tests {
         let pid = seeded(&store);
         let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
         let s = store
-            .create_session(w.id, "codex", AdapterMode::Structured)
+            .create_session(w.id, "codex", AdapterMode::Structured, None, None)
             .unwrap();
 
         // Inject a garbage payload at seq 1 via a second connection to the same
@@ -674,10 +839,10 @@ mod tests {
             .create_workspace(pid, "b", "b2", "/c2", "main")
             .unwrap();
         let s1 = store
-            .create_session(w1.id, "claude", AdapterMode::Structured)
+            .create_session(w1.id, "claude", AdapterMode::Structured, None, None)
             .unwrap();
         let s2 = store
-            .create_session(w2.id, "codex", AdapterMode::Structured)
+            .create_session(w2.id, "codex", AdapterMode::Structured, None, None)
             .unwrap();
         store
             .insert_usage(s1.id, "claude-fable-5", 100, 50, 0.10)
@@ -693,6 +858,39 @@ mod tests {
 
         let all = store.usage_summary(None).unwrap();
         assert_eq!(all.input_tokens, 700);
+    }
+
+    #[test]
+    fn session_carries_model_and_effort() {
+        let (_dir, store) = temp_store();
+        let pid = seeded(&store);
+        let w = store
+            .create_workspace(pid, "a", "helm/a", "/wt/a", "main")
+            .unwrap();
+        let s = store
+            .create_session(
+                w.id,
+                "claude",
+                AdapterMode::Structured,
+                Some("opus"),
+                Some("high"),
+            )
+            .unwrap();
+        assert_eq!(s.model.as_deref(), Some("opus"));
+        assert_eq!(s.effort.as_deref(), Some("high"));
+
+        store
+            .set_session_model_effort(s.id, Some("sonnet"), Some("low"))
+            .unwrap();
+        let got = store.get_session(s.id).unwrap();
+        assert_eq!(got.model.as_deref(), Some("sonnet"));
+        assert_eq!(got.effort.as_deref(), Some("low"));
+
+        // null clears back to the agent default
+        store.set_session_model_effort(s.id, None, None).unwrap();
+        let cleared = store.get_session(s.id).unwrap();
+        assert_eq!(cleared.model, None);
+        assert_eq!(cleared.effort, None);
     }
 
     #[test]

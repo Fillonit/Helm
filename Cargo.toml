@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/helm-protocol", "crates/helm-core", "crates/helmd"]
+members = ["crates/helm-protocol", "crates/helm-core", "crates/helmd", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

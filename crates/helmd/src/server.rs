@@ -225,6 +225,17 @@ fn optional_field_i64(params: &Value, key: &str) -> Result<Option<i64>, RpcError
     }
 }
 
+/// Optional string param: an absent (or null) field yields `None`, but a field
+/// that is present with a non-string value is an error rather than a silent
+/// coercion to the default.
+fn optional_field_str(params: &Value, key: &str) -> Result<Option<String>, RpcError> {
+    match &params[key] {
+        Value::Null => Ok(None),
+        Value::String(s) => Ok(Some(s.clone())),
+        _ => Err(bad_params(&format!("`{key}` must be a string"))),
+    }
+}
+
 fn field_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, RpcError> {
     params[key]
         .as_str()
@@ -247,15 +258,47 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
                 .map_err(engine_err)?;
             Ok(serde_json::to_value(project).unwrap())
         }
+        "project.update" => {
+            let project = engine
+                .update_project(
+                    field_i64(p, "project_id")?,
+                    field_str(p, "name")?,
+                    field_str(p, "base_branch")?,
+                    p["setup_script"].as_str(),
+                )
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(project).unwrap())
+        }
+        "project.delete" => {
+            engine
+                .delete_project(field_i64(p, "project_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
         "project.list" => {
             Ok(serde_json::to_value(engine.list_projects().map_err(engine_err)?).unwrap())
         }
         "workspace.create" => {
+            let branch = field_str(p, "branch")?;
+            let base_branch = field_str(p, "base_branch")?;
+            // `name` is optional: fall back to the branch's last path segment
+            // (e.g. `helm/fix-login` -> `fix-login`) when the caller omits it.
+            let name = optional_field_str(p, "name")?
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| branch.rsplit('/').next().unwrap_or(branch).to_string());
             let workspace = engine
-                .create_workspace(field_i64(p, "project_id")?, field_str(p, "name")?)
+                .create_workspace(field_i64(p, "project_id")?, &name, branch, base_branch)
                 .await
                 .map_err(engine_err)?;
             Ok(serde_json::to_value(workspace).unwrap())
+        }
+        "workspace.branches" => {
+            let branches = engine
+                .list_branches(field_i64(p, "project_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(branches).unwrap())
         }
         "workspace.list" => {
             let list = engine
@@ -270,12 +313,32 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
                 .map_err(engine_err)?;
             Ok(Value::Null)
         }
-        "workspace.diff_stat" => {
-            let (additions, deletions) = engine
-                .workspace_diff_stat(field_i64(p, "workspace_id")?)
+        "workspace.commands" => {
+            let commands = engine
+                .list_commands(field_i64(p, "workspace_id")?)
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(commands).unwrap())
+        }
+        "workspace.changed_files" => {
+            let files = engine
+                .workspace_changed_files(field_i64(p, "workspace_id")?)
                 .await
                 .map_err(engine_err)?;
-            Ok(json!({ "additions": additions, "deletions": deletions }))
+            Ok(serde_json::to_value(files).unwrap())
+        }
+        "workspace.file_diff" => {
+            let diff = engine
+                .file_diff(field_i64(p, "workspace_id")?, field_str(p, "path")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::String(diff))
+        }
+        "workspace.read_file" => {
+            let content = engine
+                .read_file(field_i64(p, "workspace_id")?, field_str(p, "path")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::String(content))
         }
         "session.create" => {
             let adapter: AdapterMode = serde_json::from_value(p["adapter"].clone())
@@ -303,11 +366,31 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
             Ok(serde_json::to_value(events).unwrap())
         }
         "session.start" => {
+            let model = optional_field_str(p, "model")?;
+            let effort = optional_field_str(p, "effort")?;
             let session = engine
-                .start_session(field_i64(p, "workspace_id")?, field_str(p, "agent")?)
+                .start_session(
+                    field_i64(p, "workspace_id")?,
+                    field_str(p, "agent")?,
+                    model,
+                    effort,
+                )
                 .await
                 .map_err(engine_err)?;
             Ok(serde_json::to_value(session).unwrap())
+        }
+        "agent.options" => {
+            let opts = engine.agent_options(field_str(p, "agent")?);
+            Ok(serde_json::to_value(opts).unwrap())
+        }
+        "session.set_model" => {
+            let model = optional_field_str(p, "model")?;
+            let effort = optional_field_str(p, "effort")?;
+            engine
+                .set_session_model_effort(field_i64(p, "session_id")?, model, effort)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
         }
         "session.send" => {
             engine
@@ -320,6 +403,20 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
             engine
                 .interrupt_session(field_i64(p, "session_id")?)
                 .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
+        "session.delete" => {
+            engine
+                .delete_session(field_i64(p, "session_id")?)
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
+        "session.resize" => {
+            let cols = field_i64(p, "cols")?.clamp(1, 1000) as u16;
+            let rows = field_i64(p, "rows")?.clamp(1, 1000) as u16;
+            engine
+                .resize_session(field_i64(p, "session_id")?, cols, rows)
                 .map_err(engine_err)?;
             Ok(Value::Null)
         }

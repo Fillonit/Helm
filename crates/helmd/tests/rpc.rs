@@ -85,7 +85,7 @@ async fn full_project_workspace_flow_over_socket() {
         3,
         "workspace.create",
         serde_json::json!({
-            "project_id": project_id, "name": "feat-y"
+            "project_id": project_id, "name": "feat-y", "branch": "helm/feat-y", "base_branch": "main"
         }),
     )
     .await;
@@ -96,6 +96,59 @@ async fn full_project_workspace_flow_over_socket() {
         unknown.error.unwrap().code,
         helm_protocol::ERR_METHOD_NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn changed_files_over_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = temp_repo();
+    let sock = start_server(&dir).await;
+    let mut c = BufReader::new(UnixStream::connect(&sock).await.unwrap());
+
+    let p = call(
+        &mut c,
+        1,
+        "project.create",
+        serde_json::json!({
+            "name": "demo", "repo_path": repo.path().to_string_lossy(), "base_branch": "main"
+        }),
+    )
+    .await;
+    let pid = p.result.unwrap()["id"].as_i64().unwrap();
+    let w = call(
+        &mut c,
+        2,
+        "workspace.create",
+        serde_json::json!({"project_id": pid, "name": "changes", "branch": "helm/changes", "base_branch": "main"}),
+    )
+    .await;
+    let wres = w.result.unwrap();
+    let wid = wres["id"].as_i64().unwrap();
+    let worktree_path = wres["worktree_path"].as_str().unwrap().to_string();
+
+    // Drop an untracked file into the worktree.
+    std::fs::write(
+        std::path::Path::new(&worktree_path).join("new.txt"),
+        "line1\nline2\n",
+    )
+    .unwrap();
+
+    let changed = call(
+        &mut c,
+        3,
+        "workspace.changed_files",
+        serde_json::json!({"workspace_id": wid}),
+    )
+    .await;
+    let arr = changed.result.unwrap();
+    let files = arr.as_array().unwrap();
+    let entry = files
+        .iter()
+        .find(|f| f["path"] == "new.txt")
+        .expect("new.txt reported");
+    assert_eq!(entry["kind"], "untracked");
+    assert_eq!(entry["additions"], 2);
+    assert_eq!(entry["deletions"], 0);
 }
 
 #[tokio::test]
@@ -133,7 +186,10 @@ async fn subscribe_delivers_backlog_then_live_events() {
     let p = engine
         .create_project("demo", &repo.path().to_string_lossy(), "main", None)
         .unwrap();
-    let w = engine.create_workspace(p.id, "sub").await.unwrap();
+    let w = engine
+        .create_workspace(p.id, "sub", "helm/sub", "main")
+        .await
+        .unwrap();
     let s = engine
         .create_session(w.id, "claude-code", helm_protocol::AdapterMode::Structured)
         .unwrap();
@@ -250,7 +306,10 @@ async fn subscribe_dedupes_backlog_and_live_across_boundary() {
     let p = engine
         .create_project("demo", &repo.path().to_string_lossy(), "main", None)
         .unwrap();
-    let w = engine.create_workspace(p.id, "sub").await.unwrap();
+    let w = engine
+        .create_workspace(p.id, "sub", "helm/sub", "main")
+        .await
+        .unwrap();
     let s = engine
         .create_session(w.id, "claude-code", helm_protocol::AdapterMode::Structured)
         .unwrap();
@@ -307,7 +366,10 @@ async fn subscribe_catches_up_from_nonzero_after_seq() {
     let p = engine
         .create_project("demo", &repo.path().to_string_lossy(), "main", None)
         .unwrap();
-    let w = engine.create_workspace(p.id, "sub").await.unwrap();
+    let w = engine
+        .create_workspace(p.id, "sub", "helm/sub", "main")
+        .await
+        .unwrap();
     let s = engine
         .create_session(w.id, "claude-code", helm_protocol::AdapterMode::Structured)
         .unwrap();
@@ -367,7 +429,10 @@ async fn abrupt_disconnect_of_subscriber_does_not_wedge_server() {
     let p = engine
         .create_project("demo", &repo.path().to_string_lossy(), "main", None)
         .unwrap();
-    let w = engine.create_workspace(p.id, "leak").await.unwrap();
+    let w = engine
+        .create_workspace(p.id, "leak", "helm/leak", "main")
+        .await
+        .unwrap();
     let s = engine
         .create_session(w.id, "x", helm_protocol::AdapterMode::Pty)
         .unwrap();
@@ -418,6 +483,10 @@ fn cat_config() -> helm_core::HelmConfig {
             command: "cat".into(),
             args: vec![],
             adapter: helm_protocol::AdapterMode::Pty,
+            models: vec![],
+            efforts: vec![],
+            default_model: None,
+            default_effort: None,
         }],
     }
 }
@@ -449,7 +518,7 @@ async fn full_session_lifecycle_over_socket() {
         &mut c,
         2,
         "workspace.create",
-        serde_json::json!({"project_id": pid, "name": "s"}),
+        serde_json::json!({"project_id": pid, "name": "s", "branch": "helm/s", "base_branch": "main"}),
     )
     .await;
     let wid = w.result.unwrap()["id"].as_i64().unwrap();
@@ -469,12 +538,13 @@ async fn full_session_lifecycle_over_socket() {
         &mut c,
         4,
         "session.send",
-        serde_json::json!({"session_id": sid, "text": "over-the-wire"}),
+        serde_json::json!({"session_id": sid, "text": "over-the-wire\n"}),
     )
     .await;
     assert!(sent.error.is_none());
 
-    // send created a checkpoint
+    // A PTY session's sends are raw terminal input, not agent turns, so no
+    // checkpoint is created (that is a structured-agent concern).
     let cps = call(
         &mut c,
         5,
@@ -482,7 +552,7 @@ async fn full_session_lifecycle_over_socket() {
         serde_json::json!({"workspace_id": wid}),
     )
     .await;
-    assert_eq!(cps.result.unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(cps.result.unwrap().as_array().unwrap().len(), 0);
 
     // PTY echo eventually lands in the event log
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -532,13 +602,48 @@ async fn full_session_lifecycle_over_socket() {
     assert_eq!(unknown_agent.error.unwrap().code, helm_protocol::ERR_ENGINE);
 }
 
+// A structured fake agent: only structured turns create checkpoints.
+fn fake_claude_config(dir: &std::path::Path) -> helm_core::HelmConfig {
+    let script = dir.join("fake-claude.sh");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m"}'
+while read -r _line; do
+  echo '{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1},"session_id":"s"}'
+done
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+    helm_core::HelmConfig {
+        agents: vec![helm_core::AgentDef {
+            name: "claude".into(),
+            command: script.to_string_lossy().to_string(),
+            args: vec![],
+            adapter: helm_protocol::AdapterMode::Structured,
+            models: vec![],
+            efforts: vec![],
+            default_model: None,
+            default_effort: None,
+        }],
+    }
+}
+
 #[tokio::test]
 async fn checkpoint_restore_over_socket() {
     let dir = tempfile::tempdir().unwrap();
     let repo = temp_repo();
     let engine = Arc::new(
-        helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt"), cat_config())
-            .unwrap(),
+        helm_core::Engine::new(
+            &dir.path().join("db"),
+            dir.path().join("wt"),
+            fake_claude_config(dir.path()),
+        )
+        .unwrap(),
     );
     let sock = dir.path().join("helmd.sock");
     let listener = UnixListener::bind(&sock).unwrap();
@@ -548,12 +653,30 @@ async fn checkpoint_restore_over_socket() {
     let p = engine
         .create_project("demo", &repo.path().to_string_lossy(), "main", None)
         .unwrap();
-    let w = engine.create_workspace(p.id, "cr").await.unwrap();
+    let w = engine
+        .create_workspace(p.id, "cr", "helm/cr", "main")
+        .await
+        .unwrap();
     let wt = std::path::PathBuf::from(&w.worktree_path);
-    let session = engine.start_session(w.id, "cat").await.unwrap();
+    let session = engine
+        .start_session(w.id, "claude", None, None)
+        .await
+        .unwrap();
 
     std::fs::write(wt.join("f.txt"), "keep me\n").unwrap();
     engine.send_to_session(session.id, "turn").await.unwrap();
+    // The structured turn snapshots asynchronously — wait for the checkpoint.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if !engine.checkpoints(w.id).await.unwrap().is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no checkpoint within 10s"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     std::fs::write(wt.join("f.txt"), "broken\n").unwrap();
 
     let cps = call(
@@ -606,6 +729,10 @@ done
             command: script.to_string_lossy().to_string(),
             args: vec![],
             adapter: helm_protocol::AdapterMode::Structured,
+            models: vec![],
+            efforts: vec![],
+            default_model: None,
+            default_effort: None,
         }],
     };
     let engine = Arc::new(
@@ -630,7 +757,7 @@ done
         &mut c,
         2,
         "workspace.create",
-        serde_json::json!({"project_id": pid, "name": "structured"}),
+        serde_json::json!({"project_id": pid, "name": "structured", "branch": "helm/structured", "base_branch": "main"}),
     )
     .await;
     let wid = w.result.unwrap()["id"].as_i64().unwrap();
@@ -700,4 +827,84 @@ done
     assert_eq!(u["input_tokens"], 2);
     assert_eq!(u["output_tokens"], 3);
     assert!((u["cost_usd"].as_f64().unwrap() - 0.02).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn agent_options_and_set_model_over_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = temp_repo();
+    let engine = Arc::new(
+        helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt"), cat_config())
+            .unwrap(),
+    );
+    let sock = dir.path().join("helmd.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    tokio::spawn(helmd::server::serve(engine.clone(), listener));
+    let mut c = BufReader::new(UnixStream::connect(&sock).await.unwrap());
+
+    // agent.options returns curated claude choices
+    let opts = call(
+        &mut c,
+        1,
+        "agent.options",
+        serde_json::json!({"agent": "claude"}),
+    )
+    .await;
+    let o = opts.result.unwrap();
+    assert!(o["models"].as_array().unwrap().iter().any(|m| m == "fable"));
+    assert_eq!(o["default_effort"], "high");
+
+    // start a cat (pty) session with explicit model/effort, then change it
+    let p = engine
+        .create_project("d", &repo.path().to_string_lossy(), "main", None)
+        .unwrap();
+    let w = engine
+        .create_workspace(p.id, "s", "helm/s", "main")
+        .await
+        .unwrap();
+    let s = call(
+        &mut c,
+        2,
+        "session.start",
+        serde_json::json!({
+            "workspace_id": w.id, "agent": "cat", "model": "m1", "effort": "high"
+        }),
+    )
+    .await;
+    let sid = s.result.unwrap()["id"].as_i64().unwrap();
+
+    let set = call(
+        &mut c,
+        3,
+        "session.set_model",
+        serde_json::json!({
+            "session_id": sid, "model": "m2", "effort": "low"
+        }),
+    )
+    .await;
+    assert!(set.error.is_none());
+
+    let sessions = call(
+        &mut c,
+        4,
+        "session.list",
+        serde_json::json!({"workspace_id": w.id}),
+    )
+    .await;
+    let list = sessions.result.unwrap();
+    let row = &list.as_array().unwrap()[0];
+    assert_eq!(row["model"], "m2");
+    assert_eq!(row["effort"], "low");
+
+    // bad param type -> -32602
+    let bad = call(
+        &mut c,
+        5,
+        "session.start",
+        serde_json::json!({
+            "workspace_id": w.id, "agent": "cat", "model": 7
+        }),
+    )
+    .await;
+    assert_eq!(bad.error.unwrap().code, helm_protocol::ERR_INVALID_PARAMS);
 }

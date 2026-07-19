@@ -1,0 +1,24 @@
+[package]
+name = "helm-tauri"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "helm_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+helm-protocol = { path = "../../../crates/helm-protocol" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+dirs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

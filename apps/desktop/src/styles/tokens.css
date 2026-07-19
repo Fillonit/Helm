@@ -1,0 +1,187 @@
+@import "tailwindcss";
+
+:root {
+  /* ---- elevation ladder (cool-biased neutrals) ---- */
+  --canvas: #08090B;
+  --sidebar: #0E0F13;
+  --panel: #131418;
+  --card: #191A1F;
+  --card-2: #1F2127;
+  --border: #26272C;
+  --border-subtle: #1C1D22;
+  --hl: rgba(255, 255, 255, 0.045); /* top-highlight for stacked surfaces */
+
+  /* legacy names kept as aliases so un-migrated components still resolve */
+  --bg: var(--canvas);
+  --surface: var(--panel);
+  --surface-raised: var(--card);
+
+  /* ---- ink ramp ---- */
+  --text: #ECEDF0;
+  --text-secondary: #9DA0A8;
+  --text-faint: #61646C;
+  --text-fainter: #45474E;
+
+  /* ---- accent (phosphor teal) ---- */
+  --accent: #2DD4BF;
+  --accent-dim: #0F3D38;
+  --accent-hover: #3BE0CB;
+  --accent-active: #28BFAC;
+  --accent-contrast: #052B25;
+
+  /* ---- semantic status (separate from accent) ---- */
+  --status-running: #2DD4BF;
+  --status-waiting: #F5B84B;
+  --status-review: #A78BFA;
+  --status-done: #4ADE80;
+  --status-error: #F87171;
+  --status-idle: #61646C;
+
+  /* ---- radii ---- */
+  --r-sm: 6px;
+  --r: 8px;
+  --r-lg: 11px;
+  --r-xl: 14px;
+
+  /* ---- shadows ---- */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 20px rgba(0, 0, 0, 0.35);
+  --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+
+  --font-ui: "Instrument Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", monospace;
+}
+
+@theme inline {
+  /* elevation ladder */
+  --color-canvas: var(--canvas);
+  --color-sidebar: var(--sidebar);
+  --color-panel: var(--panel);
+  --color-card: var(--card);
+  --color-card-2: var(--card-2);
+  --color-line: var(--border);
+  --color-line-subtle: var(--border-subtle);
+
+  /* legacy aliases (map onto the ladder) */
+  --color-bg: var(--canvas);
+  --color-surface: var(--panel);
+  --color-raised: var(--card);
+
+  /* ink ramp */
+  --color-ink: var(--text);
+  --color-ink-2: var(--text-secondary);
+  --color-ink-3: var(--text-faint);
+  --color-ink-4: var(--text-fainter);
+
+  /* accent */
+  --color-accent: var(--accent);
+  --color-accent-dim: var(--accent-dim);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-active: var(--accent-active);
+  --color-accent-contrast: var(--accent-contrast);
+
+  /* radii */
+  --radius-sm: var(--r-sm);
+  --radius: var(--r);
+  --radius-lg: var(--r-lg);
+  --radius-xl: var(--r-xl);
+
+  /* shadows */
+  --shadow-card: var(--shadow-card);
+  --shadow-pop: var(--shadow-pop);
+
+  --font-ui: var(--font-ui);
+  --font-mono: var(--font-mono);
+}
+
+html, body, #root { height: 100%; }
+body {
+  background:
+    radial-gradient(900px 520px at 55% -8%, rgba(45, 212, 191, 0.03), transparent 55%),
+    var(--canvas);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
+.tnum { font-variant-numeric: tabular-nums; }
+
+*:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+
+/* ---------------- surface + chip primitives ---------------- */
+
+/* stacked surface: fill + hairline + inset top-highlight */
+.surface-1 { background: var(--sidebar); box-shadow: inset 0 1px 0 var(--hl); }
+.surface-2 { background: var(--panel); box-shadow: inset 0 1px 0 var(--hl); }
+.surface-3 {
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card), inset 0 1px 0 var(--hl);
+}
+.top-hl { box-shadow: inset 0 1px 0 var(--hl); }
+
+/* metadata chip — the fix for "debug output" */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--panel);
+  border: 1px solid var(--border-subtle);
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.chip .cost { color: var(--status-done); font-weight: 600; }
+.chip .sep { color: var(--text-fainter); }
+.chip .mdl { color: var(--accent-hover); }
+.chip-accent {
+  color: var(--text-secondary);
+  background: rgba(45, 212, 191, 0.06);
+  border-color: rgba(45, 212, 191, 0.18);
+}
+.chip-accent b { color: var(--text); font-weight: 600; }
+
+/* status pill */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 9px 3px 7px;
+  border-radius: 999px;
+}
+
+/* ---------------- animation ---------------- */
+@keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+@keyframes card-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.card-in { animation: card-in 200ms ease-out both; }
+@keyframes scrim-in { from { opacity: 0; } to { opacity: 1; } }
+.scrim-in { animation: scrim-in 150ms ease-out both; }
+@keyframes dialog-in { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: none; } }
+.dialog-in { animation: dialog-in 200ms ease-out both; }
+@keyframes popover-in { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: none; } }
+.popover-in { animation: popover-in 150ms ease-out both; transform-origin: top right; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* thin scrollbars */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #26272d; border: 3px solid transparent; background-clip: padding-box; border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: #34363d; background-clip: padding-box; }
+
+/* macOS overlay titlebar: draggable strip */
+.titlebar-drag { -webkit-app-region: drag; app-region: drag; }
+.titlebar-drag button, .titlebar-drag input { -webkit-app-region: no-drag; app-region: no-drag; }

@@ -24,6 +24,9 @@ CSS tokens (defined once in Task 3, consumed everywhere — components NEVER har
 --text-faint: #63666E;    /* metadata (3.2:1 — large/non-essential only) */
 --accent: #2DD4BF;        /* phosphor teal: focus rings, active nav, primary buttons */
 --accent-dim: #134E48;    /* accent washes/hover fills */
+--accent-hover: #3BE0CB;  /* primary button hover */
+--accent-active: #28BFAC; /* primary button pressed */
+--accent-contrast: #06251F; /* text on accent fills */
 --status-running: #2DD4BF;
 --status-waiting: #F5B84B;/* amber — agent waiting on you */
 --status-review: #A78BFA; /* soft violet — needs review */
@@ -994,6 +997,60 @@ git commit -m "feat(app): add xterm pty pane and raw-byte send path"
 
 ---
 
+### Task 7b: Session tabs — many sessions per workspace
+
+**Files:**
+- Create: `apps/desktop/src/components/SessionTabs.tsx`
+- Modify: `apps/desktop/src/components/WorkspaceView.tsx`, `apps/desktop/src/stores/workspaces.ts` (or sessions store — implementer's call, one owner), `crates/helm-core/src/config.rs` (+ its tests)
+- Test: extend `apps/desktop/src/stores/sessions.test.ts` (selection reducer), `crates/helm-core/src/config.rs` tests
+
+**Interfaces:**
+- Consumes: everything from Tasks 4–7.
+- Produces (the Superset-style model — one worktree, unlimited tabs):
+  - **Engine:** `HelmConfig::default()` gains a third builtin: `AgentDef { name: "shell", command: $SHELL-or-"zsh", args: ["-l"], adapter: Pty }` — resolve `$SHELL` at config load (`std::env::var("SHELL")`). Update `missing_file_yields_defaults` to assert it. A "Terminal" tab is simply `session.start(workspace_id, "shell")`.
+  - **Tab strip** in `WorkspaceView`, replacing the single-session assumption: 32px row under the header, above the session body. Each open session = one tab: 13px label (agent name), 14px lucide icon by kind (`MessageSquare` structured / `Terminal` pty), `StatusDot` (no label — the dot is enough at tab size), max-width 160px with truncation. Active tab: `--text` label + 2px `--accent` underline (inactive: `--text-secondary`, hover `--text`). Tabs button-role with `aria-selected`, keyboard: ⌘1-9 selects tab N, ⌘T opens the new-tab menu.
+  - **New-tab menu** (the `Plus` at the strip's right edge): popover (raised surface, border, shadow, 150ms scale+fade) listing `Claude` (structured), `Codex` (structured), `Terminal` (shell pty) — each row: icon + name + 11px faint description ("stream-json agent" / "your shell in this worktree"). Selecting calls `startSession(workspaceId, agent)` and activates the new tab when the session lands in the store.
+  - **Selection state:** `activeSessionByWorkspace: Record<number, number>` with a pure exported reducer (`selectSession`, auto-select rules: newest session on create, first on load, next-remaining if active disappears) — vitest the reducer (3 cases).
+  - **Body:** the active tab renders `Transcript`+`Composer` (structured) or `TerminalPane` (pty), keyed by session id so per-session scroll/stagger state resets cleanly. Inactive sessions keep streaming into their store buffers (already true — events are global); their tab dots update live.
+  - **Sidebar dot** now reflects the "most attention-worthy" session across the workspace's sessions (priority: errored > waiting_for_input > needs_review > running > others) — pure helper + 2 vitest cases.
+- The workspace header's Interrupt button moves into per-tab context: it interrupts the ACTIVE session only.
+
+- [ ] **Step 1: Engine `shell` builtin (TDD)** — config.rs default + test assert (`cargo test -p helm-core config`), clippy clean.
+- [ ] **Step 2: Selection reducer + sidebar-priority helper (TDD)** — vitest cases first, then implement.
+- [ ] **Step 3: Tab strip + new-tab menu + body switching** per the Interfaces spec.
+- [ ] **Step 4: Verify** — `pnpm test && pnpm build && cargo test --workspace` green. Manual smoke: one workspace with a Claude tab + a Terminal tab + a second Claude tab, all live simultaneously; ⌘1/⌘2 switching; sidebar dot shows the priority state. Screenshot to `.superpowers/sdd/task-7b-smoke.png`.
+- [ ] **Step 5: Commit**
+
+```bash
+git add apps/desktop/ crates/helm-core/
+git commit -m "feat(app): add session tabs with shell terminal support"
+```
+
+---
+
+### Task 7c: Changes panel — the right-side review pane
+
+**Files:**
+- Create: `apps/desktop/src/components/ChangesPanel.tsx`
+- Modify: `crates/helm-core/src/worktree.rs`, `crates/helm-core/src/engine.rs`, `crates/helmd/src/server.rs`, `crates/helm-protocol/src/domain.rs`, `apps/desktop/src/lib/protocol.ts`, `apps/desktop/src/lib/client.ts`, `apps/desktop/src/App.tsx`
+- Test: worktree/engine/helmd Rust tests + `crates/helmd/tests/rpc.rs`
+
+**Interfaces:**
+- Consumes: existing `git::run`, diff-stat plumbing, the debounced refresh trigger from Task 4.
+- Produces (Superset-style right panel — file list first; hunk-level diff viewing is Plan 5):
+  - **Protocol:** `FileChange { path: String, additions: u32, deletions: u32, kind: String /* "modified"|"added"|"deleted"|"renamed"|"untracked" */ }` (Rust + TS mirror).
+  - **Engine:** `WorktreeManager::changed_files(worktree, base) -> Vec<FileChange>` — union of `git diff --numstat --name-status <base>...HEAD`, `git diff --numstat --name-status HEAD` (staged+unstaged vs HEAD), and untracked files (`ls-files --others --exclude-standard`, line counts as additions, kind "untracked"); merged per path (committed+uncommitted summed), ordered by path. TDD with a temp repo covering modified/added/deleted/untracked. `Engine::workspace_changed_files(workspace_id)` + helmd `workspace.changed_files {workspace_id}` → `[FileChange]` with an rpc.rs test.
+  - **UI:** right panel, 300px, `--surface`, hairline LEFT border, collapsible (⌘⇧C + a `PanelRight` icon-button in the workspace header; collapsed state remembered in a store). Header: "Changes" 11px uppercase faint + total `+N −N` tnum badge + refresh icon-button. Body: files grouped by directory (group header = dirname, 11px faint mono, ellipsis-middle for long paths); each row (h-7): kind icon 14px (lucide: `FilePen` modified / `FilePlus2` added / `FileMinus2` deleted / `FileQuestion` untracked, colored `--status-*`: waiting/done/error/idle respectively), filename 12.5px mono, right-aligned `+N −N` tnum 11px. Rows hover `--surface-raised`; click = no-op v1 (Plan 5 opens the diff). Empty state: "No changes yet" + faint hint. Refresh triggers: same debounced session-event trigger as diff stat + on panel open + manual refresh button.
+  - Sidebar diff-stat pill and panel totals come from the same store data (one fetch, two renders).
+
+- [ ] **Step 1: Rust — `changed_files` (TDD: worktree test with modified+added+deleted+untracked)** → engine method → helmd arm + rpc.rs test; `cargo test --workspace` + clippy green.
+- [ ] **Step 2: TS mirror + client wrapper + store slice (fetch/cached-by-workspace, debounced refresh shared with diff stat).**
+- [ ] **Step 3: ChangesPanel UI per spec; wire into App layout (sidebar | main | changes).**
+- [ ] **Step 4: Verify** — full Rust + `pnpm test` + `pnpm build`; manual smoke: agent edits files → panel populates live within the debounce window; screenshot to `.superpowers/sdd/task-7c-smoke.png`.
+- [ ] **Step 5: Commit** — `feat(app): add changes panel with per-file diff stats`
+
+---
+
 ### Task 8: Polish pass + verification + docs
 
 **Files:**
@@ -1001,7 +1058,18 @@ git commit -m "feat(app): add xterm pty pane and raw-byte send path"
 
 **Interfaces:** consumes everything; produces the dogfoodable v0.1 app.
 
+- [ ] **Step 0: Layout upgrade toward the Superset reference** (user-provided screenshot; keep Helm's own design language — tokens, Instrument Sans, teal — while adopting the structure):
+  - Sidebar: add a pinned footer row (`Settings` gear icon + label, ghost style, opens nothing yet — disabled with tooltip "Coming soon"); tighten project sections; workspace rows gain the branch on a second line ONLY when the name truncates (else inline).
+  - Workspace top bar: becomes a real bar (h-12, hairline bottom border): workspace name + branch left, StatusDot withLabel center-left, right cluster = Changes-panel toggle, Interrupt (contextual), Archive.
+  - Main column: session tab strip (Task 7b) sits directly under the top bar, Superset-style.
+  - Transcript/composer and TerminalPane fill the remaining height cleanly (no double scrollbars, composer never overlaps content).
 - [ ] **Step 1: Polish checklist** (each item is concrete and reviewable):
+  - Transcript: collapse consecutive duplicate status dividers (two `Running…` in a row render once); composer disabled on terminal session states (`done`/`errored`/`interrupted`) with a "Session ended — start a new tab" hint; send failure restores the composer text + shows an inline error; StatusDot inside the running divider drops its sr-only duplicate (visible label already present).
+  - Tabs: unread indicator — an inactive tab whose session receives new events shows a small `--accent` dot next to its StatusDot (cleared when the tab is activated); pure helper + vitest case. (Split panes — multiple sessions visible at once, per the user's Superset reference — are Plan 5's headline, NOT this phase.)
+  - Escape precedence, once and for all: Composer's Escape-to-interrupt must defer to ANY open overlay — `[role="dialog"]` AND `[role="menu"]` (the new-tab popover currently collides); extract a shared `overlayOpen()` helper so future overlays inherit the rule. Popover gets focus restore to its trigger on close.
+  - Keyboard handler hygiene: `useCallback` the ⌘1-9/⌘T handlers (currently re-subscribed every render).
+  - Engine: `create_workspace` rejects empty/whitespace-only names with `CoreError::Setup("workspace name cannot be empty")` + one test (raw-RPC clients can currently seed nameless workspaces — surfaced as phantom sidebar rows).
+  - Cleanup: remove the now-dead `workspace.diff_stat` RPC arm + `Engine::workspace_diff_stat` (frontend derives totals from `changed_files`) and their tests.
   - Window: `titleBarStyle: Overlay` verified — sidebar top strip drags the window; no dead zones.
   - Keyboard: ⌘N new workspace, ⌘Enter send, ⎋ interrupt (when running) — all registered via one `useHotkeys` hook (plain keydown listener util, no dep).
   - Empty/edge states: daemon down → banner + disabled composer with explanatory hint; session `errored` → red status divider in transcript with the state label; workspace archive confirm dialog ("Type the workspace name to confirm" NOT required — simple confirm with danger Button).

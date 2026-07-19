@@ -1,7 +1,7 @@
 use crate::{checkpoint, CoreError, EventBus, HelmConfig, Store, WorktreeManager};
 use helm_protocol::{
-    AdapterMode, Checkpoint, EventEnvelope, Project, Session, SessionEvent, SessionState,
-    UsageSummary, Workspace, WorkspaceStatus,
+    AdapterMode, Checkpoint, EventEnvelope, FileChange, Project, Session, SessionEvent,
+    SessionState, SlashCommand, UsageSummary, Workspace, WorkspaceStatus,
 };
 use std::path::{Path, PathBuf};
 use tokio::sync::broadcast;
@@ -21,8 +21,14 @@ impl Engine {
         worktree_root: PathBuf,
         config: HelmConfig,
     ) -> Result<Self, CoreError> {
+        let store = Store::open(db_path)?;
+        // Any session persisted as non-terminal has no live adapter after a
+        // restart (the Runtime is in-memory and starts empty), so it is an
+        // orphan — reconcile it to Interrupted so the UI never shows a stuck
+        // "Running" ghost and no send is routed to a dead handle.
+        store.interrupt_orphaned_sessions()?;
         Ok(Engine {
-            store: Store::open(db_path)?,
+            store,
             bus: EventBus::new(),
             worktrees: WorktreeManager::new(worktree_root),
             emit_lock: std::sync::Mutex::new(()),
@@ -46,28 +52,96 @@ impl Engine {
         self.store.list_projects()
     }
 
+    pub fn update_project(
+        &self,
+        project_id: i64,
+        name: &str,
+        base_branch: &str,
+        setup_script: Option<&str>,
+    ) -> Result<Project, CoreError> {
+        self.store
+            .update_project(project_id, name, base_branch, setup_script)
+    }
+
+    /// Delete a project: tear down every workspace's live sessions and remove
+    /// its Helm worktree, then delete all Helm records for the project. The
+    /// source repository and its branches are left untouched.
+    pub async fn delete_project(&self, project_id: i64) -> Result<(), CoreError> {
+        let project = self.store.get_project(project_id)?;
+        for w in self.store.list_workspaces(project_id)? {
+            for s in self.store.list_sessions(w.id)? {
+                if let Some(tx) = self.runtime.sender_for(s.id) {
+                    let _ = tx.send(crate::adapters::AdapterMsg::Kill);
+                }
+                self.runtime.remove(s.id);
+            }
+            // Best-effort: force-remove handles dirty/stale/already-gone worktrees.
+            let _ = self
+                .worktrees
+                .remove_force(Path::new(&project.repo_path), Path::new(&w.worktree_path))
+                .await;
+        }
+        self.store.delete_project(project_id)
+    }
+
     pub async fn create_workspace(
         &self,
         project_id: i64,
         name: &str,
+        branch: &str,
+        base_branch: &str,
     ) -> Result<Workspace, CoreError> {
+        if name.trim().is_empty() {
+            return Err(CoreError::Setup("workspace name cannot be empty".into()));
+        }
+        if branch.trim().is_empty() {
+            return Err(CoreError::Setup("branch name cannot be empty".into()));
+        }
+        if base_branch.trim().is_empty() {
+            return Err(CoreError::Setup("base branch cannot be empty".into()));
+        }
         let project = self.store.get_project(project_id)?;
-        let branch = format!("helm/{name}");
         let wt_path = self
             .worktrees
-            .create(Path::new(&project.repo_path), &project.base_branch, &branch)
+            .create(
+                Path::new(&project.repo_path),
+                base_branch,
+                branch,
+                &project.name,
+            )
             .await?;
         let workspace = self.store.create_workspace(
             project_id,
             name,
-            &branch,
+            branch,
             &wt_path.to_string_lossy(),
-            &project.base_branch,
+            base_branch,
         )?;
         if let Some(script) = &project.setup_script {
             run_setup_script(&wt_path, script).await?;
         }
         Ok(workspace)
+    }
+
+    /// List the repo's local branch names for the base-branch picker. Reads
+    /// `git branch` in the project's repo, returning sorted, unique, non-empty
+    /// short names.
+    pub async fn list_branches(&self, project_id: i64) -> Result<Vec<String>, CoreError> {
+        let project = self.store.get_project(project_id)?;
+        let out = crate::git::run(
+            Path::new(&project.repo_path),
+            &["branch", "--format=%(refname:short)"],
+        )
+        .await?;
+        let mut branches: Vec<String> = out
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .map(|l| l.to_string())
+            .collect();
+        branches.sort();
+        branches.dedup();
+        Ok(branches)
     }
 
     pub fn list_workspaces(&self, project_id: i64) -> Result<Vec<Workspace>, CoreError> {
@@ -77,8 +151,19 @@ impl Engine {
     pub async fn archive_workspace(&self, workspace_id: i64) -> Result<(), CoreError> {
         let workspace = self.store.get_workspace(workspace_id)?;
         let project = self.store.get_project(workspace.project_id)?;
+        // The worktree is about to be discarded — stop any live adapters holding
+        // it and mark the workspace's sessions interrupted.
+        for s in self.store.list_sessions(workspace_id)? {
+            if let Some(tx) = self.runtime.sender_for(s.id) {
+                let _ = tx.send(crate::adapters::AdapterMsg::Kill);
+            }
+            self.runtime.remove(s.id);
+        }
+        self.store.interrupt_workspace_sessions(workspace_id)?;
+        // Force-remove: archive is user-confirmed and its dialog states the
+        // worktree is removed, so uncommitted/untracked changes are discarded.
         self.worktrees
-            .remove(
+            .remove_force(
                 Path::new(&project.repo_path),
                 Path::new(&workspace.worktree_path),
             )
@@ -87,11 +172,87 @@ impl Engine {
             .set_workspace_status(workspace_id, WorkspaceStatus::Archived)
     }
 
-    pub async fn workspace_diff_stat(&self, workspace_id: i64) -> Result<(u32, u32), CoreError> {
+    pub async fn workspace_changed_files(
+        &self,
+        workspace_id: i64,
+    ) -> Result<Vec<FileChange>, CoreError> {
         let workspace = self.store.get_workspace(workspace_id)?;
         self.worktrees
-            .diff_stat(Path::new(&workspace.worktree_path), &workspace.base_branch)
+            .changed_files(Path::new(&workspace.worktree_path), &workspace.base_branch)
             .await
+    }
+
+    /// Unified diff for one changed file in a workspace (base → working tree).
+    pub async fn file_diff(&self, workspace_id: i64, path: &str) -> Result<String, CoreError> {
+        let workspace = self.store.get_workspace(workspace_id)?;
+        self.worktrees
+            .file_diff(
+                Path::new(&workspace.worktree_path),
+                &workspace.base_branch,
+                path,
+            )
+            .await
+    }
+
+    /// Read a workspace file's contents for the in-app previewer. The path is
+    /// treated as relative to the workspace worktree and validated defensively:
+    /// absolute paths and any `..` component are rejected, and after joining and
+    /// canonicalizing both the worktree root and the target, the target must
+    /// still live inside the root (guards against traversal and symlink escape).
+    /// Files larger than 1 MiB or that aren't valid UTF-8 are rejected so the
+    /// previewer never has to render huge or binary blobs.
+    pub async fn read_file(&self, workspace_id: i64, path: &str) -> Result<String, CoreError> {
+        const MAX_BYTES: u64 = 1024 * 1024; // 1 MiB
+
+        let workspace = self.store.get_workspace(workspace_id)?;
+        let rel = Path::new(path);
+        if rel.is_absolute() {
+            return Err(CoreError::Setup(format!("refusing absolute path: {path}")));
+        }
+        if rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(CoreError::Setup(format!(
+                "refusing path with `..` component: {path}"
+            )));
+        }
+
+        let root = Path::new(&workspace.worktree_path);
+        let target = root.join(rel);
+
+        // Canonicalize both ends and confirm the target stays within the root.
+        // Canonicalizing the target also resolves symlinks, so a link pointing
+        // outside the worktree is caught here.
+        let root_real = tokio::fs::canonicalize(root)
+            .await
+            .map_err(|e| CoreError::Setup(format!("cannot resolve worktree: {e}")))?;
+        let target_real = tokio::fs::canonicalize(&target)
+            .await
+            .map_err(|_| CoreError::NotFound(format!("file {path}")))?;
+        if !target_real.starts_with(&root_real) {
+            return Err(CoreError::Setup(format!(
+                "refusing path outside worktree: {path}"
+            )));
+        }
+
+        let meta = tokio::fs::metadata(&target_real)
+            .await
+            .map_err(|_| CoreError::NotFound(format!("file {path}")))?;
+        if !meta.is_file() {
+            return Err(CoreError::Setup(format!("not a file: {path}")));
+        }
+        if meta.len() > MAX_BYTES {
+            return Err(CoreError::Setup(format!(
+                "file too large to preview (> 1 MiB): {path}"
+            )));
+        }
+
+        let bytes = tokio::fs::read(&target_real)
+            .await
+            .map_err(|e| CoreError::Setup(format!("cannot read {path}: {e}")))?;
+        String::from_utf8(bytes)
+            .map_err(|_| CoreError::Setup(format!("cannot preview binary file: {path}")))
     }
 
     pub fn create_session(
@@ -101,11 +262,21 @@ impl Engine {
         adapter: AdapterMode,
     ) -> Result<Session, CoreError> {
         self.store.get_workspace(workspace_id)?;
-        self.store.create_session(workspace_id, agent, adapter)
+        // Thin helper for tests/callers that don't set model/effort; start_session is the model/effort-aware path.
+        self.store
+            .create_session(workspace_id, agent, adapter, None, None)
     }
 
     pub fn list_sessions(&self, workspace_id: i64) -> Result<Vec<Session>, CoreError> {
         self.store.list_sessions(workspace_id)
+    }
+
+    pub fn get_session(&self, session_id: i64) -> Result<Session, CoreError> {
+        self.store.get_session(session_id)
+    }
+
+    pub fn agent_options(&self, agent: &str) -> crate::config::AgentOptions {
+        self.config.agent_options(agent)
     }
 
     /// The single write path for session events: persist, then broadcast.
@@ -126,6 +297,13 @@ impl Engine {
                 *output_tokens as i64,
                 *cost_usd,
             )?;
+        }
+        // Status events are the source of truth for a session's state: keep the
+        // session row in sync here so adapters only have to emit (they never
+        // need a separate set_session_state), and the row can never diverge from
+        // the event log the UI renders.
+        if let SessionEvent::Status { state } = &event {
+            self.store.set_session_state(session_id, *state)?;
         }
         let env = self.store.append_event(session_id, &event)?;
         self.bus.publish(env.clone());
@@ -160,6 +338,8 @@ impl Engine {
         self: &std::sync::Arc<Self>,
         workspace_id: i64,
         agent: &str,
+        model: Option<String>,
+        effort: Option<String>,
     ) -> Result<Session, CoreError> {
         let def = self
             .config
@@ -167,9 +347,13 @@ impl Engine {
             .cloned()
             .ok_or_else(|| CoreError::NotFound(format!("agent {agent}")))?;
         let workspace = self.store.get_workspace(workspace_id)?;
-        let session = self
-            .store
-            .create_session(workspace_id, agent, def.adapter)?;
+        let session = self.store.create_session(
+            workspace_id,
+            agent,
+            def.adapter,
+            model.as_deref(),
+            effort.as_deref(),
+        )?;
 
         // Cleanup is driven by the adapter pump (not a laggable bus watcher): the
         // pump invokes this closure exactly once when the child exits. It
@@ -193,6 +377,8 @@ impl Engine {
                     def.command,
                     def.args,
                     session.resume_token.clone(),
+                    model.clone(),
+                    effort.clone(),
                     on_exit,
                 )?,
                 "codex" => crate::adapters::codex::spawn(
@@ -202,6 +388,8 @@ impl Engine {
                     def.command,
                     def.args,
                     session.resume_token.clone(),
+                    model.clone(),
+                    effort.clone(),
                     on_exit,
                 )?,
                 other => {
@@ -212,10 +400,43 @@ impl Engine {
             },
         };
         self.runtime.register(session.id, tx);
-        self.store
-            .set_session_state(session.id, SessionState::Running)?;
+        // Do NOT force a state here: each adapter emits its own real initial
+        // status synchronously during spawn (WaitingForInput for idle
+        // structured agents, Running for a live PTY), and forcing Running would
+        // wrongly freeze structured sessions as "working" with no way to type.
 
         Ok(session)
+    }
+
+    pub async fn set_session_model_effort(
+        &self,
+        session_id: i64,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<(), CoreError> {
+        self.store
+            .set_session_model_effort(session_id, model.as_deref(), effort.as_deref())?;
+        // Signal a live Claude session to restart with the new flags on its next
+        // turn. Codex reads the store per turn, so it needs no signal.
+        let session = self.store.get_session(session_id)?;
+        if session.agent == "claude" {
+            if let Some(tx) = self.runtime.sender_for(session_id) {
+                let _ = tx.send(crate::adapters::AdapterMsg::SetModelEffort {
+                    model: model.clone(),
+                    effort: effort.clone(),
+                });
+            }
+        }
+        let m = model.as_deref().unwrap_or("default");
+        let e = effort.as_deref().unwrap_or("default");
+        let _ = self.emit(
+            session_id,
+            SessionEvent::Message {
+                role: "system".into(),
+                text: format!("model → {m}, effort → {e}"),
+            },
+        );
+        Ok(())
     }
 
     pub async fn send_to_session(&self, session_id: i64, text: &str) -> Result<(), CoreError> {
@@ -223,18 +444,37 @@ impl Engine {
             .runtime
             .sender_for(session_id)
             .ok_or_else(|| CoreError::NotFound(format!("running session {session_id}")))?;
-        // Checkpoint before every turn — agent-agnostic safety net.
         let session = self.store.get_session(session_id)?;
         let workspace = self.store.get_workspace(session.workspace_id)?;
-        let sha = checkpoint::snapshot(Path::new(&workspace.worktree_path)).await?;
-        self.store
-            .create_checkpoint(workspace.id, &sha, "before turn")?;
 
-        let payload = match session.adapter {
-            AdapterMode::Pty => format!("{text}\n"),
-            AdapterMode::Structured => text.to_string(),
-        };
-        tx.send(crate::adapters::AdapterMsg::Write(payload))
+        // Checkpoint before an agent turn — but ONLY for structured agents. A
+        // PTY session's sends are raw terminal keystrokes, not turns; snapshotting
+        // per keystroke would be absurd and would break typing. The snapshot is a
+        // best-effort safety net: if git can't snapshot (e.g. a detached/broken
+        // worktree), record a note in the transcript and still deliver the turn
+        // rather than blocking the agent.
+        if session.adapter == AdapterMode::Structured {
+            match checkpoint::snapshot(Path::new(&workspace.worktree_path)).await {
+                Ok(sha) => {
+                    self.store
+                        .create_checkpoint(workspace.id, &sha, "before turn")?;
+                }
+                Err(e) => {
+                    let _ = self.emit(
+                        session_id,
+                        SessionEvent::Message {
+                            role: "system".into(),
+                            text: format!("checkpoint skipped: {e}"),
+                        },
+                    );
+                }
+            }
+        }
+
+        // Send bytes verbatim for both adapters — newline ownership belongs to
+        // callers. PTY line-sends (the Composer path) append "\n" client-side;
+        // raw terminal keystrokes pass through untouched.
+        tx.send(crate::adapters::AdapterMsg::Write(text.to_string()))
             .map_err(|_| CoreError::NotFound(format!("running session {session_id}")))?;
         Ok(())
     }
@@ -256,6 +496,28 @@ impl Engine {
         Ok(())
     }
 
+    /// Close a session tab: kill its live process (if any), release the runtime
+    /// handle, and delete the session with its events/usage from the store. Any
+    /// late event the dying adapter emits fails harmlessly against the removed
+    /// row (emits are best-effort).
+    pub fn delete_session(&self, session_id: i64) -> Result<(), CoreError> {
+        if let Some(tx) = self.runtime.sender_for(session_id) {
+            let _ = tx.send(crate::adapters::AdapterMsg::Kill);
+        }
+        self.runtime.remove(session_id);
+        self.store.delete_session(session_id)
+    }
+
+    /// Resize a live PTY session to match the frontend terminal viewport. A
+    /// no-op for sessions without a live handle or for structured adapters
+    /// (which ignore `Resize`), so it never errors on a missing/idle session.
+    pub fn resize_session(&self, session_id: i64, cols: u16, rows: u16) -> Result<(), CoreError> {
+        if let Some(tx) = self.runtime.sender_for(session_id) {
+            let _ = tx.send(crate::adapters::AdapterMsg::Resize { cols, rows });
+        }
+        Ok(())
+    }
+
     pub async fn checkpoints(&self, workspace_id: i64) -> Result<Vec<Checkpoint>, CoreError> {
         self.store.list_checkpoints(workspace_id)
     }
@@ -268,6 +530,20 @@ impl Engine {
 
     pub async fn usage(&self, workspace_id: Option<i64>) -> Result<UsageSummary, CoreError> {
         self.store.usage_summary(workspace_id)
+    }
+
+    /// Discover the slash commands and skills available for a workspace, for the
+    /// composer's autocomplete. Scans the workspace's worktree and the user's
+    /// home directory for custom commands and skills, merged with a curated list
+    /// of built-ins. Filesystem access is best-effort; missing dirs contribute
+    /// nothing rather than failing the call.
+    pub fn list_commands(&self, workspace_id: i64) -> Result<Vec<SlashCommand>, CoreError> {
+        let workspace = self.store.get_workspace(workspace_id)?;
+        let home = dirs::home_dir();
+        Ok(crate::commands::scan(
+            Path::new(&workspace.worktree_path),
+            home.as_deref(),
+        ))
     }
 }
 
@@ -365,6 +641,10 @@ mod tests {
                 command: "cat".into(),
                 args: vec![],
                 adapter: AdapterMode::Pty,
+                models: vec![],
+                efforts: vec![],
+                default_model: None,
+                default_effort: None,
             }],
         }
     }
@@ -382,12 +662,29 @@ mod tests {
             )
             .unwrap();
 
-        let w = engine.create_workspace(p.id, "feat-x").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "feat-x", "helm/feat-x", "main")
+            .await
+            .unwrap();
 
         assert_eq!(w.branch, "helm/feat-x");
         let wt = std::path::Path::new(&w.worktree_path);
         assert!(wt.join("README.md").exists());
         assert!(wt.join("setup-marker.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn create_workspace_rejects_empty_name() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine();
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+
+        let result = engine.create_workspace(p.id, "   ", "helm/x", "main").await;
+        assert!(matches!(result, Err(CoreError::Setup(_))));
+        // No worktree or row is created for an invalid name.
+        assert_eq!(engine.list_workspaces(p.id).unwrap().len(), 0);
     }
 
     #[tokio::test]
@@ -398,7 +695,9 @@ mod tests {
             .create_project("p", &repo.path().to_string_lossy(), "main", Some("exit 7"))
             .unwrap();
 
-        let result = engine.create_workspace(p.id, "feat-fail").await;
+        let result = engine
+            .create_workspace(p.id, "feat-fail", "helm/feat-fail", "main")
+            .await;
         assert!(matches!(result, Err(CoreError::Setup(_))));
 
         // Documented semantics: the workspace row and worktree are still
@@ -415,7 +714,10 @@ mod tests {
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "a").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "a", "helm/a", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "claude-code", AdapterMode::Structured)
             .unwrap();
@@ -442,7 +744,10 @@ mod tests {
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "c").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "c", "helm/c", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "claude-code", AdapterMode::Structured)
             .unwrap();
@@ -477,46 +782,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_refuses_dirty_then_succeeds_when_clean() {
+    async fn archive_force_removes_dirty_worktree() {
         let repo = temp_repo();
         let (_dir, engine) = temp_engine();
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "b").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "b", "helm/b", "main")
+            .await
+            .unwrap();
         let wt = std::path::PathBuf::from(&w.worktree_path);
 
+        // A dirty worktree (uncommitted/untracked changes) must still archive:
+        // archive is user-confirmed and discards the worktree by contract.
         std::fs::write(wt.join("junk.txt"), "x").unwrap();
-        assert!(matches!(
-            engine.archive_workspace(w.id).await,
-            Err(CoreError::DirtyWorktree(_))
-        ));
-
-        std::fs::remove_file(wt.join("junk.txt")).unwrap();
         engine.archive_workspace(w.id).await.unwrap();
         assert!(!wt.exists());
+        assert_eq!(
+            engine.list_workspaces(p.id).unwrap()[0].status,
+            WorkspaceStatus::Archived
+        );
     }
 
     #[tokio::test]
-    async fn start_send_checkpoint_and_done_lifecycle() {
+    async fn start_send_and_done_lifecycle_pty() {
         let repo = temp_repo();
         let (_dir, engine) = temp_engine_with(cat_config());
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "life").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "life", "helm/life", "main")
+            .await
+            .unwrap();
 
-        let session = engine.start_session(w.id, "cat").await.unwrap();
+        let session = engine.start_session(w.id, "cat", None, None).await.unwrap();
         assert_eq!(session.agent, "cat");
 
         engine
-            .send_to_session(session.id, "ping-pong")
+            .send_to_session(session.id, "ping-pong\n")
             .await
             .unwrap();
-        // send created a checkpoint
-        let cps = engine.checkpoints(w.id).await.unwrap();
-        assert_eq!(cps.len(), 1);
-        assert_eq!(cps[0].reason, "before turn");
+        // A PTY session's sends are raw terminal input, not agent turns, so they
+        // must NOT create checkpoints (that is a structured-agent concern).
+        assert_eq!(engine.checkpoints(w.id).await.unwrap().len(), 0);
 
         engine.send_to_session(session.id, "\u{4}").await.unwrap(); // EOF -> cat exits 0
 
@@ -548,9 +858,12 @@ mod tests {
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "bad").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "bad", "helm/bad", "main")
+            .await
+            .unwrap();
         assert!(matches!(
-            engine.start_session(w.id, "nope").await,
+            engine.start_session(w.id, "nope", None, None).await,
             Err(CoreError::NotFound(_))
         ));
 
@@ -560,14 +873,21 @@ mod tests {
                 command: "mystery".into(),
                 args: vec![],
                 adapter: AdapterMode::Structured,
+                models: vec![],
+                efforts: vec![],
+                default_model: None,
+                default_effort: None,
             }],
         });
         let p2 = engine2
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w2 = engine2.create_workspace(p2.id, "structured").await.unwrap();
+        let w2 = engine2
+            .create_workspace(p2.id, "structured", "helm/structured", "main")
+            .await
+            .unwrap();
         assert!(matches!(
-            engine2.start_session(w2.id, "mystery").await,
+            engine2.start_session(w2.id, "mystery", None, None).await,
             Err(CoreError::Setup(_))
         ));
     }
@@ -604,13 +924,23 @@ done
                 command: script.to_string_lossy().to_string(),
                 args: vec![],
                 adapter: AdapterMode::Structured,
+                models: vec![],
+                efforts: vec![],
+                default_model: None,
+                default_effort: None,
             }],
         });
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "route").await.unwrap();
-        let session = engine.start_session(w.id, "claude").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "route", "helm/route", "main")
+            .await
+            .unwrap();
+        let session = engine
+            .start_session(w.id, "claude", None, None)
+            .await
+            .unwrap();
 
         engine
             .send_to_session(session.id, "raw text no newline")
@@ -656,13 +986,23 @@ done
                 command: "sh".into(),
                 args: vec!["-c".into(), "sleep 300".into()],
                 adapter: AdapterMode::Pty,
+                models: vec![],
+                efforts: vec![],
+                default_model: None,
+                default_effort: None,
             }],
         });
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "intr").await.unwrap();
-        let session = engine.start_session(w.id, "sleeper").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "intr", "helm/intr", "main")
+            .await
+            .unwrap();
+        let session = engine
+            .start_session(w.id, "sleeper", None, None)
+            .await
+            .unwrap();
 
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         engine.interrupt_session(session.id).await.unwrap();
@@ -688,13 +1028,41 @@ done
     }
 
     #[tokio::test]
+    async fn workspace_changed_files_lists_modified_and_untracked() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine();
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine
+            .create_workspace(p.id, "changes", "helm/changes", "main")
+            .await
+            .unwrap();
+        let wt = std::path::PathBuf::from(&w.worktree_path);
+
+        std::fs::write(wt.join("README.md"), "# test\nextra\n").unwrap();
+        std::fs::write(wt.join("fresh.txt"), "new\n").unwrap();
+
+        let files = engine.workspace_changed_files(w.id).await.unwrap();
+        let kinds: std::collections::HashMap<_, _> = files
+            .iter()
+            .map(|f| (f.path.as_str(), f.kind.as_str()))
+            .collect();
+        assert_eq!(kinds.get("README.md"), Some(&"modified"));
+        assert_eq!(kinds.get("fresh.txt"), Some(&"untracked"));
+    }
+
+    #[tokio::test]
     async fn cost_events_record_usage() {
         let repo = temp_repo();
         let (_dir, engine) = temp_engine_with(cat_config());
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "usage").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "usage", "helm/usage", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "cat", AdapterMode::Pty)
             .unwrap();
@@ -719,23 +1087,141 @@ done
     #[tokio::test]
     async fn restore_checkpoint_reverts_worktree_file() {
         let repo = temp_repo();
-        let (_dir, engine) = temp_engine_with(cat_config());
+        let dir = tempfile::tempdir().unwrap();
+        // A structured fake agent — only structured turns create checkpoints.
+        let script = dir.path().join("fake-claude.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m"}'
+while read -r _line; do
+  echo '{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1},"session_id":"s"}'
+done
+"#,
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let (_edir, engine) = temp_engine_with(crate::HelmConfig {
+            agents: vec![crate::AgentDef {
+                name: "claude".into(),
+                command: script.to_string_lossy().to_string(),
+                args: vec![],
+                adapter: AdapterMode::Structured,
+                models: vec![],
+                efforts: vec![],
+                default_model: None,
+                default_effort: None,
+            }],
+        });
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "restore").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "restore", "helm/restore", "main")
+            .await
+            .unwrap();
         let wt = std::path::PathBuf::from(&w.worktree_path);
-        let session = engine.start_session(w.id, "cat").await.unwrap();
+        let session = engine
+            .start_session(w.id, "claude", None, None)
+            .await
+            .unwrap();
 
         std::fs::write(wt.join("work.txt"), "good state\n").unwrap();
         engine.send_to_session(session.id, "turn1").await.unwrap(); // checkpoint captures good state
-        std::fs::write(wt.join("work.txt"), "agent broke it\n").unwrap();
 
+        // Wait for the checkpoint to land (snapshot is async within the turn).
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while engine.checkpoints(w.id).await.unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        std::fs::write(wt.join("work.txt"), "agent broke it\n").unwrap();
         let cp = &engine.checkpoints(w.id).await.unwrap()[0];
         engine.restore_checkpoint(cp.id).await.unwrap();
         assert_eq!(
             std::fs::read_to_string(wt.join("work.txt")).unwrap(),
             "good state\n"
         );
+    }
+
+    #[tokio::test]
+    async fn read_file_returns_contents_and_rejects_traversal_and_binary() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine();
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine
+            .create_workspace(p.id, "read", "helm/read", "main")
+            .await
+            .unwrap();
+        let wt = std::path::PathBuf::from(&w.worktree_path);
+
+        // A normal file returns its contents.
+        assert_eq!(
+            engine.read_file(w.id, "README.md").await.unwrap(),
+            "# test\n"
+        );
+
+        // A `..` path is rejected before any read.
+        assert!(matches!(
+            engine.read_file(w.id, "../escape.txt").await,
+            Err(CoreError::Setup(_))
+        ));
+
+        // An absolute path is rejected.
+        assert!(matches!(
+            engine.read_file(w.id, "/etc/passwd").await,
+            Err(CoreError::Setup(_))
+        ));
+
+        // A binary (non-UTF-8) file cannot be previewed.
+        std::fs::write(wt.join("blob.bin"), [0xff, 0xfe, 0x00, 0x01]).unwrap();
+        assert!(matches!(
+            engine.read_file(w.id, "blob.bin").await,
+            Err(CoreError::Setup(_))
+        ));
+
+        // A missing file is NotFound.
+        assert!(matches!(
+            engine.read_file(w.id, "nope.txt").await,
+            Err(CoreError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn start_session_persists_model_effort_and_set_updates() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine_with(cat_config());
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine
+            .create_workspace(p.id, "mx", "helm/mx", "main")
+            .await
+            .unwrap();
+
+        // cat is pty; model/effort are still recorded on the session row.
+        let s = engine
+            .start_session(w.id, "cat", Some("m1".into()), Some("high".into()))
+            .await
+            .unwrap();
+        assert_eq!(s.model.as_deref(), Some("m1"));
+        assert_eq!(s.effort.as_deref(), Some("high"));
+
+        engine
+            .set_session_model_effort(s.id, Some("m2".into()), Some("low".into()))
+            .await
+            .unwrap();
+        let got = engine.list_sessions(w.id).unwrap().remove(0);
+        assert_eq!(got.model.as_deref(), Some("m2"));
+        assert_eq!(got.effort.as_deref(), Some("low"));
     }
 }

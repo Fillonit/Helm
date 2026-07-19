@@ -12,3 +12,7 @@ dist/
 # Rust
 target/
 .superpowers/
+
+# Tauri codegen
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/target/
