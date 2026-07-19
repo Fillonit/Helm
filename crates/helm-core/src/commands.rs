@@ -69,18 +69,35 @@ pub fn scan(worktree: &Path, home: Option<&Path>) -> Vec<SlashCommand> {
 /// replaced by `:` (e.g. `db/migrate.md` -> `db:migrate`).
 fn scan_commands(commands_dir: &Path) -> Vec<SlashCommand> {
     let mut out = Vec::new();
-    collect_commands(commands_dir, commands_dir, &mut out);
+    collect_commands(commands_dir, commands_dir, &mut out, 0);
     out
 }
 
-fn collect_commands(root: &Path, dir: &Path, out: &mut Vec<SlashCommand>) {
+/// Defense-in-depth cap on how deep the command walk recurses. Real command
+/// trees are shallow; anything deeper is almost certainly pathological.
+const MAX_COMMAND_DEPTH: usize = 16;
+
+fn collect_commands(root: &Path, dir: &Path, out: &mut Vec<SlashCommand>, depth: usize) {
+    if depth > MAX_COMMAND_DEPTH {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
+        // Never follow symlinks: a symlink cycle in `.claude/commands`
+        // (e.g. `loop -> ..`) would otherwise recurse without bound and
+        // overflow the stack, crashing helmd. `file_type()` reports the
+        // link itself (like `symlink_metadata`), not its target.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
-            collect_commands(root, &path, out);
+        if file_type.is_dir() {
+            collect_commands(root, &path, out, depth + 1);
             continue;
         }
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
@@ -138,7 +155,18 @@ fn scan_skills(skills_dir: &Path) -> Vec<SlashCommand> {
 /// block (`---` ... `description: X` ... `---`) at the top of the file. Returns
 /// `None` if the file can't be read, has no frontmatter, or has no description.
 fn parse_description(path: &Path) -> Option<String> {
-    let content = std::fs::read_to_string(path).ok()?;
+    use std::io::Read;
+    // Read only a bounded prefix: frontmatter lives at the very top, so a
+    // huge/malicious `.md` under a scanned `.claude/` must not be slurped
+    // whole into memory. 4 KiB comfortably covers any real frontmatter block.
+    const MAX_BYTES: u64 = 4096;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_BYTES)
+        .read_to_end(&mut buf)
+        .ok()?;
+    let content = String::from_utf8_lossy(&buf);
     let mut lines = content.lines();
     if lines.next().map(str::trim) != Some("---") {
         return None;
@@ -225,6 +253,26 @@ mod tests {
         let mut sorted = result.clone();
         sorted.sort_by(|a, b| a.name.cmp(&b.name));
         assert_eq!(result, sorted);
+    }
+
+    // A symlink cycle inside `.claude/commands` must not send the walk into
+    // unbounded recursion (stack overflow → helmd crash). The scan must
+    // terminate and still surface the real command.
+    #[cfg(unix)]
+    #[test]
+    fn scan_skips_symlinked_command_dirs() {
+        let worktree = tempfile::tempdir().unwrap();
+        let cmds = worktree.path().join(".claude/commands");
+        std::fs::create_dir_all(&cmds).unwrap();
+        std::fs::write(cmds.join("real.md"), "body\n").unwrap();
+        // `loop -> ..` is a cycle: following it would recurse without bound.
+        std::os::unix::fs::symlink("..", cmds.join("loop")).unwrap();
+
+        let result = scan(worktree.path(), None);
+
+        assert!(result.iter().any(|c| c.name == "real"));
+        // The symlinked dir contributes nothing.
+        assert!(!result.iter().any(|c| c.name.starts_with("loop")));
     }
 
     #[test]
