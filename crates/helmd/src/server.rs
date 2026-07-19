@@ -225,6 +225,17 @@ fn optional_field_i64(params: &Value, key: &str) -> Result<Option<i64>, RpcError
     }
 }
 
+/// Optional string param: an absent (or null) field yields `None`, but a field
+/// that is present with a non-string value is an error rather than a silent
+/// coercion to the default.
+fn optional_field_str(params: &Value, key: &str) -> Result<Option<String>, RpcError> {
+    match &params[key] {
+        Value::Null => Ok(None),
+        Value::String(s) => Ok(Some(s.clone())),
+        _ => Err(bad_params(&format!("`{key}` must be a string"))),
+    }
+}
+
 fn field_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, RpcError> {
     params[key]
         .as_str()
@@ -303,16 +314,31 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
             Ok(serde_json::to_value(events).unwrap())
         }
         "session.start" => {
+            let model = optional_field_str(p, "model")?;
+            let effort = optional_field_str(p, "effort")?;
             let session = engine
                 .start_session(
                     field_i64(p, "workspace_id")?,
                     field_str(p, "agent")?,
-                    None,
-                    None,
+                    model,
+                    effort,
                 )
                 .await
                 .map_err(engine_err)?;
             Ok(serde_json::to_value(session).unwrap())
+        }
+        "agent.options" => {
+            let opts = engine.agent_options(field_str(p, "agent")?);
+            Ok(serde_json::to_value(opts).unwrap())
+        }
+        "session.set_model" => {
+            let model = optional_field_str(p, "model")?;
+            let effort = optional_field_str(p, "effort")?;
+            engine
+                .set_session_model_effort(field_i64(p, "session_id")?, model, effort)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
         }
         "session.send" => {
             engine

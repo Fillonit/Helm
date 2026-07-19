@@ -813,3 +813,80 @@ done
     assert_eq!(u["output_tokens"], 3);
     assert!((u["cost_usd"].as_f64().unwrap() - 0.02).abs() < 1e-9);
 }
+
+#[tokio::test]
+async fn agent_options_and_set_model_over_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = temp_repo();
+    let engine = Arc::new(
+        helm_core::Engine::new(&dir.path().join("db"), dir.path().join("wt"), cat_config())
+            .unwrap(),
+    );
+    let sock = dir.path().join("helmd.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    tokio::spawn(helmd::server::serve(engine.clone(), listener));
+    let mut c = BufReader::new(UnixStream::connect(&sock).await.unwrap());
+
+    // agent.options returns curated claude choices
+    let opts = call(
+        &mut c,
+        1,
+        "agent.options",
+        serde_json::json!({"agent": "claude"}),
+    )
+    .await;
+    let o = opts.result.unwrap();
+    assert!(o["models"].as_array().unwrap().iter().any(|m| m == "fable"));
+    assert_eq!(o["default_effort"], "high");
+
+    // start a cat (pty) session with explicit model/effort, then change it
+    let p = engine
+        .create_project("d", &repo.path().to_string_lossy(), "main", None)
+        .unwrap();
+    let w = engine.create_workspace(p.id, "s").await.unwrap();
+    let s = call(
+        &mut c,
+        2,
+        "session.start",
+        serde_json::json!({
+            "workspace_id": w.id, "agent": "cat", "model": "m1", "effort": "high"
+        }),
+    )
+    .await;
+    let sid = s.result.unwrap()["id"].as_i64().unwrap();
+
+    let set = call(
+        &mut c,
+        3,
+        "session.set_model",
+        serde_json::json!({
+            "session_id": sid, "model": "m2", "effort": "low"
+        }),
+    )
+    .await;
+    assert!(set.error.is_none());
+
+    let sessions = call(
+        &mut c,
+        4,
+        "session.list",
+        serde_json::json!({"workspace_id": w.id}),
+    )
+    .await;
+    let list = sessions.result.unwrap();
+    let row = &list.as_array().unwrap()[0];
+    assert_eq!(row["model"], "m2");
+    assert_eq!(row["effort"], "low");
+
+    // bad param type -> -32602
+    let bad = call(
+        &mut c,
+        5,
+        "session.start",
+        serde_json::json!({
+            "workspace_id": w.id, "agent": "cat", "model": 7
+        }),
+    )
+    .await;
+    assert_eq!(bad.error.unwrap().code, helm_protocol::ERR_INVALID_PARAMS);
+}
