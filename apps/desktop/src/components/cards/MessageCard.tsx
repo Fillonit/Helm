@@ -1,4 +1,5 @@
 import { RefreshCw, Sparkles, User } from "lucide-react";
+import { Markdown } from "./Markdown";
 import type { MessageItem } from "./toolPairing";
 
 /**
@@ -48,9 +49,13 @@ export function MessageCard({ item }: { item: MessageItem }): JSX.Element {
         >
           {isUser ? "You" : "Assistant"}
         </div>
-        <div className="select-text whitespace-pre-wrap text-[14px] leading-relaxed text-ink">
-          {item.text}
-        </div>
+        {isUser ? (
+          <div className="select-text whitespace-pre-wrap text-[14px] leading-relaxed text-ink">
+            {item.text}
+          </div>
+        ) : (
+          <Markdown text={item.text} />
+        )}
       </div>
     </div>
   );
