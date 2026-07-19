@@ -26,9 +26,13 @@ function EmptyState({
   action?: ReactNode;
 }): JSX.Element {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-      {icon}
-      <p className="text-[13px] text-ink-3">{title}</p>
+    <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
+      {icon ? (
+        <span className="grid size-12 place-items-center rounded-full border border-line bg-card text-ink-3 shadow-[var(--shadow-card),inset_0_1px_0_var(--hl)]">
+          {icon}
+        </span>
+      ) : null}
+      <p className="text-[13px] text-ink-2">{title}</p>
       {action}
     </div>
   );
