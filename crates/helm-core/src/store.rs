@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     agent TEXT NOT NULL,
     adapter TEXT NOT NULL,
     state TEXT NOT NULL,
-    resume_token TEXT
+    resume_token TEXT,
+    model TEXT,
+    effort TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
     session_id INTEGER NOT NULL REFERENCES sessions(id),
@@ -68,6 +70,18 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
+        // Idempotent migration for DBs created before model/effort existed: fresh
+        // DBs already have the columns from SCHEMA, existing ones get them here.
+        for col in ["model", "effort"] {
+            let sql = format!("ALTER TABLE sessions ADD COLUMN {col} TEXT");
+            match conn.execute(&sql, []) {
+                Ok(_) => {}
+                // "duplicate column name" -> column already exists on this DB.
+                Err(rusqlite::Error::SqliteFailure(_, Some(msg)))
+                    if msg.contains("duplicate column name") => {}
+                Err(e) => return Err(CoreError::Db(e)),
+            }
+        }
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -184,11 +198,14 @@ impl Store {
         workspace_id: i64,
         agent: &str,
         adapter: AdapterMode,
+        model: Option<&str>,
+        effort: Option<&str>,
     ) -> Result<Session, CoreError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO sessions (workspace_id, agent, adapter, state) VALUES (?1, ?2, ?3, 'starting')",
-            rusqlite::params![workspace_id, agent, enum_str(&adapter)],
+            "INSERT INTO sessions (workspace_id, agent, adapter, state, model, effort)
+             VALUES (?1, ?2, ?3, 'starting', ?4, ?5)",
+            rusqlite::params![workspace_id, agent, enum_str(&adapter), model, effort],
         )?;
         Ok(Session {
             id: conn.last_insert_rowid(),
@@ -197,13 +214,16 @@ impl Store {
             adapter,
             state: SessionState::Starting,
             resume_token: None,
+            model: model.map(Into::into),
+            effort: effort.map(Into::into),
         })
     }
 
     pub fn get_session(&self, id: i64) -> Result<Session, CoreError> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT id, workspace_id, agent, adapter, state, resume_token FROM sessions WHERE id = ?1",
+            "SELECT id, workspace_id, agent, adapter, state, resume_token, model, effort
+             FROM sessions WHERE id = ?1",
             [id],
             row_to_session,
         )
@@ -216,7 +236,7 @@ impl Store {
     pub fn list_sessions(&self, workspace_id: i64) -> Result<Vec<Session>, CoreError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, workspace_id, agent, adapter, state, resume_token
+            "SELECT id, workspace_id, agent, adapter, state, resume_token, model, effort
              FROM sessions WHERE workspace_id = ?1 ORDER BY id",
         )?;
         let rows = stmt
@@ -230,6 +250,20 @@ impl Store {
         conn.execute(
             "UPDATE sessions SET state = ?1 WHERE id = ?2",
             rusqlite::params![enum_str(&state), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_model_effort(
+        &self,
+        id: i64,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET model = ?1, effort = ?2 WHERE id = ?3",
+            rusqlite::params![model, effort, id],
         )?;
         Ok(())
     }
@@ -447,6 +481,8 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         adapter: enum_from_str(&row.get::<_, String>(3)?),
         state: enum_from_str(&row.get::<_, String>(4)?),
         resume_token: row.get(5)?,
+        model: row.get(6)?,
+        effort: row.get(7)?,
     })
 }
 
@@ -528,17 +564,17 @@ mod tests {
             .unwrap();
         // Non-terminal orphans (Starting on create, plus a Running one).
         let starting = store
-            .create_session(w.id, "claude", AdapterMode::Structured)
+            .create_session(w.id, "claude", AdapterMode::Structured, None, None)
             .unwrap();
         let running = store
-            .create_session(w.id, "codex", AdapterMode::Structured)
+            .create_session(w.id, "codex", AdapterMode::Structured, None, None)
             .unwrap();
         store
             .set_session_state(running.id, SessionState::Running)
             .unwrap();
         // A terminal session that must be left untouched.
         let done = store
-            .create_session(w.id, "shell", AdapterMode::Pty)
+            .create_session(w.id, "shell", AdapterMode::Pty, None, None)
             .unwrap();
         store
             .set_session_state(done.id, SessionState::Done)
@@ -585,7 +621,7 @@ mod tests {
         let pid = seeded(&store);
         let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
         let s = store
-            .create_session(w.id, "claude-code", AdapterMode::Structured)
+            .create_session(w.id, "claude-code", AdapterMode::Structured, None, None)
             .unwrap();
         assert_eq!(s.state, SessionState::Starting);
         store
@@ -605,10 +641,10 @@ mod tests {
         let pid = seeded(&store);
         let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
         let s1 = store
-            .create_session(w.id, "claude-code", AdapterMode::Structured)
+            .create_session(w.id, "claude-code", AdapterMode::Structured, None, None)
             .unwrap();
         let s2 = store
-            .create_session(w.id, "codex", AdapterMode::Structured)
+            .create_session(w.id, "codex", AdapterMode::Structured, None, None)
             .unwrap();
 
         let e1 = store
@@ -646,7 +682,7 @@ mod tests {
         let pid = seeded(&store);
         let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
         let s = store
-            .create_session(w.id, "claude-code", AdapterMode::Structured)
+            .create_session(w.id, "claude-code", AdapterMode::Structured, None, None)
             .unwrap();
         for i in 0..5 {
             store
@@ -674,7 +710,7 @@ mod tests {
         let pid = seeded(&store);
         let w = store.create_workspace(pid, "a", "b", "/c", "main").unwrap();
         let s = store
-            .create_session(w.id, "codex", AdapterMode::Structured)
+            .create_session(w.id, "codex", AdapterMode::Structured, None, None)
             .unwrap();
 
         // Inject a garbage payload at seq 1 via a second connection to the same
@@ -741,10 +777,10 @@ mod tests {
             .create_workspace(pid, "b", "b2", "/c2", "main")
             .unwrap();
         let s1 = store
-            .create_session(w1.id, "claude", AdapterMode::Structured)
+            .create_session(w1.id, "claude", AdapterMode::Structured, None, None)
             .unwrap();
         let s2 = store
-            .create_session(w2.id, "codex", AdapterMode::Structured)
+            .create_session(w2.id, "codex", AdapterMode::Structured, None, None)
             .unwrap();
         store
             .insert_usage(s1.id, "claude-fable-5", 100, 50, 0.10)
@@ -760,6 +796,39 @@ mod tests {
 
         let all = store.usage_summary(None).unwrap();
         assert_eq!(all.input_tokens, 700);
+    }
+
+    #[test]
+    fn session_carries_model_and_effort() {
+        let (_dir, store) = temp_store();
+        let pid = seeded(&store);
+        let w = store
+            .create_workspace(pid, "a", "helm/a", "/wt/a", "main")
+            .unwrap();
+        let s = store
+            .create_session(
+                w.id,
+                "claude",
+                AdapterMode::Structured,
+                Some("opus"),
+                Some("high"),
+            )
+            .unwrap();
+        assert_eq!(s.model.as_deref(), Some("opus"));
+        assert_eq!(s.effort.as_deref(), Some("high"));
+
+        store
+            .set_session_model_effort(s.id, Some("sonnet"), Some("low"))
+            .unwrap();
+        let got = store.get_session(s.id).unwrap();
+        assert_eq!(got.model.as_deref(), Some("sonnet"));
+        assert_eq!(got.effort.as_deref(), Some("low"));
+
+        // null clears back to the agent default
+        store.set_session_model_effort(s.id, None, None).unwrap();
+        let cleared = store.get_session(s.id).unwrap();
+        assert_eq!(cleared.model, None);
+        assert_eq!(cleared.effort, None);
     }
 
     #[test]

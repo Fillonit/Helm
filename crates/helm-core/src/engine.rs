@@ -124,7 +124,9 @@ impl Engine {
         adapter: AdapterMode,
     ) -> Result<Session, CoreError> {
         self.store.get_workspace(workspace_id)?;
-        self.store.create_session(workspace_id, agent, adapter)
+        // Task 3 will thread real model/effort here; None keeps agent defaults.
+        self.store
+            .create_session(workspace_id, agent, adapter, None, None)
     }
 
     pub fn list_sessions(&self, workspace_id: i64) -> Result<Vec<Session>, CoreError> {
@@ -199,7 +201,7 @@ impl Engine {
         let workspace = self.store.get_workspace(workspace_id)?;
         let session = self
             .store
-            .create_session(workspace_id, agent, def.adapter)?;
+            .create_session(workspace_id, agent, def.adapter, None, None)?;
 
         // Cleanup is driven by the adapter pump (not a laggable bus watcher): the
         // pump invokes this closure exactly once when the child exits. It

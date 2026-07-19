@@ -54,6 +54,8 @@ pub struct Session {
     pub adapter: AdapterMode,
     pub state: SessionState,
     pub resume_token: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
