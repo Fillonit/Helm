@@ -96,7 +96,12 @@ impl Engine {
         let branch = format!("helm/{name}");
         let wt_path = self
             .worktrees
-            .create(Path::new(&project.repo_path), &project.base_branch, &branch)
+            .create(
+                Path::new(&project.repo_path),
+                &project.base_branch,
+                &branch,
+                &project.name,
+            )
             .await?;
         let workspace = self.store.create_workspace(
             project_id,

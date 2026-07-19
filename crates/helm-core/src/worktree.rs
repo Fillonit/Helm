@@ -7,6 +7,28 @@ pub struct WorktreeManager {
     root: PathBuf,
 }
 
+/// Filesystem-safe slug for a project name: lowercase alphanumerics, other runs
+/// collapsed to single dashes. Falls back to "project" if nothing survives.
+fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for c in name.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+            prev_dash = false;
+        } else if !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let slug = out.trim_matches('-').to_string();
+    if slug.is_empty() {
+        "project".into()
+    } else {
+        slug
+    }
+}
+
 impl WorktreeManager {
     pub fn new(root: PathBuf) -> Self {
         WorktreeManager { root }
@@ -17,10 +39,14 @@ impl WorktreeManager {
         repo_path: &Path,
         base_branch: &str,
         branch: &str,
+        project: &str,
     ) -> Result<PathBuf, CoreError> {
         std::fs::create_dir_all(&self.root)
             .map_err(|e| CoreError::Git(format!("cannot create worktree root: {e}")))?;
-        let dir_name = branch.replace('/', "-");
+        // Prefix the project so the dir is `<project>-<branch>` — this names the
+        // owning project and keeps same-named workspaces from different projects
+        // from colliding under the shared worktree root.
+        let dir_name = format!("{}-{}", slugify(project), branch.replace('/', "-"));
         let wt_path = self.root.join(dir_name);
         let wt_str = wt_path.to_string_lossy();
         git::run(
@@ -275,11 +301,13 @@ mod tests {
         let mgr = WorktreeManager::new(root.path().to_path_buf());
 
         let wt = mgr
-            .create(repo.path(), "main", "helm/feat-x")
+            .create(repo.path(), "main", "helm/feat-x", "My Proj")
             .await
             .unwrap();
 
         assert!(wt.join("README.md").exists());
+        // Dir is prefixed with the project slug: `<slug>-<branch-with-dashes>`.
+        assert_eq!(wt.file_name().unwrap(), "my-proj-helm-feat-x");
         let branch = crate::git::run(&wt, &["rev-parse", "--abbrev-ref", "HEAD"])
             .await
             .unwrap();
@@ -317,7 +345,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mgr = WorktreeManager::new(root.path().to_path_buf());
         let err = mgr
-            .create(repo.path(), "no-such-branch", "helm/x")
+            .create(repo.path(), "no-such-branch", "helm/x", "proj")
             .await
             .unwrap_err();
         assert!(matches!(err, crate::CoreError::Git(_)));
@@ -328,7 +356,10 @@ mod tests {
         root: &tempfile::TempDir,
     ) -> (WorktreeManager, std::path::PathBuf) {
         let mgr = WorktreeManager::new(root.path().to_path_buf());
-        let wt = mgr.create(repo.path(), "main", "helm/t").await.unwrap();
+        let wt = mgr
+            .create(repo.path(), "main", "helm/t", "proj")
+            .await
+            .unwrap();
         (mgr, wt)
     }
 
