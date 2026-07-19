@@ -47,6 +47,14 @@ pub fn spawn(
                 AdapterMsg::Kill => break 'session,
             };
 
+            // Read the session's CURRENT model/effort fresh each turn so a
+            // mid-session `session.set_model` takes effect on the next child
+            // launch (Codex spawns a new process per turn; no restart needed).
+            let (model, effort) = match engine.get_session(session_id) {
+                Ok(s) => (s.model, s.effort),
+                Err(_) => (None, None),
+            };
+
             let mut cmd = tokio::process::Command::new(&command);
             match &thread_id {
                 Some(t) => {
@@ -56,8 +64,14 @@ pub fn spawn(
                     cmd.args(["exec", "--json"]);
                 }
             }
-            cmd.args(&extra_args)
-                .arg(&text)
+            cmd.args(&extra_args);
+            if let Some(m) = &model {
+                cmd.args(["-m", m]);
+            }
+            if let Some(e) = &effort {
+                cmd.args(["-c", &format!("model_reasoning_effort={e}")]);
+            }
+            cmd.arg(&text)
                 .current_dir(&worktree)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -251,6 +265,107 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         })
         .await
         .expect("timed out")
+    }
+
+    async fn wait_file_lines(path: std::path::PathBuf, n: usize) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let count = std::fs::read_to_string(&path)
+                    .map(|s| s.lines().count())
+                    .unwrap_or(0);
+                if count >= n {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("file line count not reached");
+    }
+
+    #[tokio::test]
+    async fn codex_turns_pass_current_model_and_effort() {
+        let repo = temp_repo();
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_fake_codex(dir.path());
+        let dir2 = tempfile::tempdir().unwrap();
+        let engine = Arc::new(
+            Engine::new(
+                &dir2.path().join("db"),
+                dir2.path().join("wt"),
+                HelmConfig::default(),
+            )
+            .unwrap(),
+        );
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "cx").await.unwrap();
+        let s = engine
+            .create_session(w.id, "codex", AdapterMode::Structured)
+            .unwrap();
+        // Seed the session row with the initial model/effort so turn 1 reads them
+        // from the store (create_session wrapper is 3-arg; this sets the columns).
+        engine
+            .set_session_model_effort(s.id, Some("gpt-5-codex".into()), Some("low".into()))
+            .await
+            .unwrap();
+
+        let (done_tx, _rx) = std::sync::mpsc::channel::<bool>();
+        let tx = spawn(
+            engine.clone(),
+            s.id,
+            std::path::PathBuf::from(&w.worktree_path),
+            script.to_string_lossy().to_string(),
+            vec![],
+            None,
+            Some("gpt-5-codex".into()),
+            Some("low".into()),
+            Box::new(move |ok| {
+                let _ = done_tx.send(ok);
+            }),
+        )
+        .unwrap();
+
+        tx.send(AdapterMsg::Write("turn1".into())).unwrap();
+        wait_file_lines(dir.path().join("calls.log"), 1).await;
+        // change model/effort on the session, then a second turn
+        engine
+            .set_session_model_effort(s.id, Some("gpt-5".into()), Some("high".into()))
+            .await
+            .unwrap();
+        // wait for turn 1 to finish (back to WaitingForInput) before turn 2
+        wait_for(&engine, s.id, |evs| {
+            evs.iter()
+                .filter(|e| {
+                    matches!(
+                        &e.event,
+                        SessionEvent::Status {
+                            state: SessionState::WaitingForInput
+                        }
+                    )
+                })
+                .count()
+                >= 2
+        })
+        .await;
+        tx.send(AdapterMsg::Write("turn2".into())).unwrap();
+        wait_file_lines(dir.path().join("calls.log"), 2).await;
+
+        let calls = std::fs::read_to_string(dir.path().join("calls.log")).unwrap();
+        let lines: Vec<&str> = calls.lines().collect();
+        assert!(
+            lines[0].contains("-m gpt-5-codex") && lines[0].contains("model_reasoning_effort=low"),
+            "turn 1 call: {}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("-m gpt-5") && lines[1].contains("model_reasoning_effort=high"),
+            "turn 2 call: {}",
+            lines[1]
+        );
+
+        tx.send(AdapterMsg::Kill).unwrap();
     }
 
     #[tokio::test]

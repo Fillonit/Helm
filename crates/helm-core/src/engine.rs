@@ -133,6 +133,10 @@ impl Engine {
         self.store.list_sessions(workspace_id)
     }
 
+    pub fn get_session(&self, session_id: i64) -> Result<Session, CoreError> {
+        self.store.get_session(session_id)
+    }
+
     pub fn agent_options(&self, agent: &str) -> crate::config::AgentOptions {
         self.config.agent_options(agent)
     }
