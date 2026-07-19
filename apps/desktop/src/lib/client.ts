@@ -7,6 +7,7 @@ import type {
   FileChange,
   Project,
   Session,
+  SlashCommand,
   Workspace,
 } from "./protocol";
 import { useSessions } from "../stores/sessions";
@@ -89,6 +90,17 @@ export function fileDiff(workspaceId: number, path: string): Promise<string> {
     method: "workspace.file_diff",
     params: { workspace_id: workspaceId, path },
   }) as Promise<string>;
+}
+
+/** List the slash commands and skills available in a workspace, for the
+ * composer's autocomplete (custom commands, skills, and built-ins). */
+export function workspaceCommands(
+  workspaceId: number,
+): Promise<SlashCommand[]> {
+  return invoke("rpc", {
+    method: "workspace.commands",
+    params: { workspace_id: workspaceId },
+  }) as Promise<SlashCommand[]>;
 }
 
 export function listSessions(workspaceId: number): Promise<Session[]> {

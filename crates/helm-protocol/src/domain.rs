@@ -79,6 +79,16 @@ pub struct FileChange {
     pub kind: String,
 }
 
+/// A slash command or skill discoverable in the composer's autocomplete. `kind`
+/// is one of "command" | "skill" | "builtin". `description` is a best-effort
+/// parse of a `description:` field from the source file's YAML frontmatter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlashCommand {
+    pub name: String,
+    pub kind: String,
+    pub description: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageRow {
     pub session_id: i64,

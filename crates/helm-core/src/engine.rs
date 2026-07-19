@@ -1,7 +1,7 @@
 use crate::{checkpoint, CoreError, EventBus, HelmConfig, Store, WorktreeManager};
 use helm_protocol::{
     AdapterMode, Checkpoint, EventEnvelope, FileChange, Project, Session, SessionEvent,
-    SessionState, UsageSummary, Workspace, WorkspaceStatus,
+    SessionState, SlashCommand, UsageSummary, Workspace, WorkspaceStatus,
 };
 use std::path::{Path, PathBuf};
 use tokio::sync::broadcast;
@@ -469,6 +469,20 @@ impl Engine {
 
     pub async fn usage(&self, workspace_id: Option<i64>) -> Result<UsageSummary, CoreError> {
         self.store.usage_summary(workspace_id)
+    }
+
+    /// Discover the slash commands and skills available for a workspace, for the
+    /// composer's autocomplete. Scans the workspace's worktree and the user's
+    /// home directory for custom commands and skills, merged with a curated list
+    /// of built-ins. Filesystem access is best-effort; missing dirs contribute
+    /// nothing rather than failing the call.
+    pub fn list_commands(&self, workspace_id: i64) -> Result<Vec<SlashCommand>, CoreError> {
+        let workspace = self.store.get_workspace(workspace_id)?;
+        let home = dirs::home_dir();
+        Ok(crate::commands::scan(
+            Path::new(&workspace.worktree_path),
+            home.as_deref(),
+        ))
     }
 }
 

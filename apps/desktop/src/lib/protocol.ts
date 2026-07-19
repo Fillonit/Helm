@@ -79,6 +79,12 @@ export interface FileChange {
   kind: FileChangeKind;
 }
 
+export interface SlashCommand {
+  name: string;
+  kind: "command" | "skill" | "builtin";
+  description: string | null;
+}
+
 export interface CreateProjectInput {
   name: string;
   repo_path: string;

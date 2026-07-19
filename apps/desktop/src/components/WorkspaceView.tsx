@@ -314,6 +314,7 @@ export function WorkspaceView({
               <Composer
                 agent={active.agent}
                 state={state}
+                workspaceId={workspace.id}
                 daemonDown={daemonDown}
                 onSend={(text) => sendToSession(active.id, text)}
                 onInterrupt={() => void interruptSession(active.id)}

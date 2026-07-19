@@ -313,6 +313,12 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
                 .map_err(engine_err)?;
             Ok(Value::Null)
         }
+        "workspace.commands" => {
+            let commands = engine
+                .list_commands(field_i64(p, "workspace_id")?)
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(commands).unwrap())
+        }
         "workspace.changed_files" => {
             let files = engine
                 .workspace_changed_files(field_i64(p, "workspace_id")?)
