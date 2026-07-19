@@ -17,6 +17,15 @@ const LABEL: Record<string, string> = {
   interrupted: "Interrupted",
 };
 
+/** The CSS custom-property reference for a state's status color. */
+export function statusColor(state: string): string {
+  return COLOR[state] ?? "var(--status-idle)";
+}
+/** Human-readable label for a session state. */
+export function statusLabel(state: string): string {
+  return LABEL[state] ?? state;
+}
+
 export function StatusDot({
   state,
   withLabel = false,

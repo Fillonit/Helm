@@ -132,7 +132,7 @@ export function SessionTabs({
               aria-selected={active}
               onClick={() => onSelect(session.id)}
               className={`relative flex max-w-[160px] shrink-0 items-center gap-1.5 px-3 text-[13px] transition-colors ${
-                active ? "text-ink" : "text-ink-2 hover:text-ink"
+                active ? "text-ink" : "text-ink-3 hover:text-ink-2"
               }`}
             >
               <Icon size={14} strokeWidth={2} className="shrink-0" />
@@ -149,7 +149,7 @@ export function SessionTabs({
               {active ? (
                 <span
                   aria-hidden
-                  className="absolute inset-x-0 bottom-0 h-0.5 bg-accent"
+                  className="absolute inset-x-2.5 bottom-0 h-0.5 rounded-t bg-accent shadow-[0_0_10px_var(--accent)]"
                 />
               ) : null}
             </button>
@@ -171,7 +171,7 @@ export function SessionTabs({
         {menuOpen ? (
           <div
             role="menu"
-            className="popover-in absolute right-1 top-8 z-20 w-56 rounded-[10px] border border-line bg-raised p-1 shadow-[0_8px_24px_rgb(0_0_0/0.5)]"
+            className="popover-in absolute right-1 top-8 z-20 w-56 rounded-[var(--r-lg)] border border-line bg-card p-1 shadow-[var(--shadow-pop)]"
           >
             {NEW_TAB_OPTIONS.map((option) => {
               const Icon = kindIcon(option.adapter);
@@ -184,7 +184,7 @@ export function SessionTabs({
                     setMenuOpen(false);
                     onStart(option.agent);
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-surface"
+                  className="flex w-full items-center gap-2.5 rounded-[var(--r-sm)] px-2 py-1.5 text-left transition-colors hover:bg-card-2"
                 >
                   <Icon
                     size={14}

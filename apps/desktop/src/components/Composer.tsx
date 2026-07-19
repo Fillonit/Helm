@@ -90,12 +90,12 @@ export function Composer({
       ? "Session ended — start a new tab"
       : running
         ? "agent is working — ⎋ to interrupt"
-        : null;
+        : "⌘⏎ to send · ⏎ for newline";
 
   return (
-    <div className="shrink-0 px-4 pb-2">
-      <div className="mx-auto max-w-[760px]">
-        <div className="flex items-end gap-2 rounded-xl border border-line bg-raised px-3 py-2">
+    <div className="shrink-0 px-4 pb-3 pt-1">
+      <div className="mx-auto max-w-[700px]">
+        <div className="flex items-end gap-2 rounded-[var(--r-lg)] border border-line bg-card px-3 py-2 shadow-[var(--shadow-card),inset_0_1px_0_var(--hl)] transition-colors focus-within:border-[color-mix(in_srgb,var(--accent)_45%,transparent)] focus-within:shadow-[var(--shadow-card),0_0_0_3px_color-mix(in_srgb,var(--accent)_11%,transparent)]">
           <textarea
             ref={textareaRef}
             rows={1}
@@ -112,7 +112,7 @@ export function Composer({
             aria-label="Send message"
             disabled={!canSend}
             onClick={() => void submit()}
-            className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-accent-contrast transition-colors hover:bg-accent-hover active:bg-accent-active disabled:opacity-30"
+            className="flex size-8 shrink-0 items-center justify-center rounded-[var(--r)] bg-accent text-accent-contrast shadow-[0_2px_10px_color-mix(in_srgb,var(--accent)_35%,transparent),inset_0_1px_0_color-mix(in_srgb,white_18%,transparent)] transition-all hover:bg-accent-hover active:bg-accent-active disabled:opacity-30 disabled:shadow-none"
           >
             <ArrowUp size={16} strokeWidth={2.5} aria-hidden />
           </button>

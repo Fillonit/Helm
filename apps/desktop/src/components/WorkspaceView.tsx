@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { PanelRight } from "lucide-react";
 import { Button } from "./ui/Button";
-import { StatusDot } from "./ui/StatusDot";
+import { StatusDot, statusColor, statusLabel } from "./ui/StatusDot";
 import { Dialog } from "./ui/Dialog";
 import { SessionTabs } from "./SessionTabs";
 import { Transcript } from "./Transcript";
@@ -200,16 +200,28 @@ export function WorkspaceView({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line px-4">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <h1 className="shrink-0 text-[15px] font-semibold text-ink">
+      <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-line-subtle px-4">
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <h1 className="shrink-0 text-[15px] font-semibold tracking-[-0.01em] text-ink">
             {workspace.name}
           </h1>
-          <span className="min-w-0 truncate font-mono text-[12px] text-ink-3">
+          <span className="min-w-0 truncate rounded-[var(--r-sm)] border border-line-subtle bg-panel px-1.5 py-0.5 font-mono text-[11px] text-ink-3">
             {workspace.branch}
           </span>
         </div>
-        {state ? <StatusDot state={state} withLabel /> : null}
+        {state ? (
+          <span
+            className="pill shrink-0"
+            style={{
+              color: statusColor(state),
+              background: `color-mix(in srgb, ${statusColor(state)} 10%, transparent)`,
+              border: `1px solid color-mix(in srgb, ${statusColor(state)} 22%, transparent)`,
+            }}
+          >
+            <StatusDot state={state} decorative />
+            {statusLabel(state)}
+          </span>
+        ) : null}
         {active && active.adapter !== "pty" ? (
           <ModelPicker
             agent={active.agent}
@@ -230,10 +242,10 @@ export function WorkspaceView({
             aria-pressed={!changesPanelCollapsed}
             title="Changes panel (⌘⇧C)"
             onClick={toggleChangesPanel}
-            className={`grid size-7 place-items-center rounded-md transition-colors hover:bg-raised ${
+            className={`grid size-7 place-items-center rounded-[var(--r)] border transition-colors ${
               changesPanelCollapsed
-                ? "text-ink-3 hover:text-ink-2"
-                : "text-accent"
+                ? "border-transparent text-ink-3 hover:bg-card hover:text-ink-2"
+                : "border-[color-mix(in_srgb,var(--accent)_20%,transparent)] bg-[color-mix(in_srgb,var(--accent)_8%,transparent)] text-accent"
             }`}
           >
             <PanelRight size={15} strokeWidth={1.75} />

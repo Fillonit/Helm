@@ -90,20 +90,25 @@ function Dropdown({
         aria-expanded={open}
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
-        className="flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2 text-[12px] text-ink-2 transition-colors hover:text-ink disabled:cursor-default disabled:opacity-40"
+        className="flex h-full min-w-[74px] flex-col justify-center px-2.5 py-1 text-left transition-colors hover:bg-white/[0.03] disabled:cursor-default disabled:opacity-40"
       >
-        <span className="font-mono">{value ?? DEFAULT_LABEL}</span>
-        <ChevronDown
-          size={12}
-          strokeWidth={2}
-          className="shrink-0 text-ink-3"
-        />
+        <span className="text-[9px] font-semibold uppercase tracking-[0.08em] text-ink-4">
+          {label}
+        </span>
+        <span className="mt-px flex items-center gap-1.5 font-mono text-[12px] text-ink">
+          <span className="min-w-0 truncate">{value ?? DEFAULT_LABEL}</span>
+          <ChevronDown
+            size={11}
+            strokeWidth={2.2}
+            className="shrink-0 text-ink-3"
+          />
+        </span>
       </button>
       {open ? (
         <div
           role="menu"
           aria-label={label}
-          className="popover-in absolute left-0 top-8 z-20 min-w-[9rem] rounded-[10px] border border-line bg-raised p-1 shadow-[0_8px_24px_rgb(0_0_0/0.5)]"
+          className="popover-in absolute left-0 top-[calc(100%+6px)] z-20 min-w-[9rem] rounded-[var(--r-lg)] border border-line bg-card p-1 shadow-[var(--shadow-pop)]"
         >
           {[null, ...options].map((opt) => {
             const selected = opt === value;
@@ -113,7 +118,7 @@ function Dropdown({
                 type="button"
                 role="menuitem"
                 onClick={() => choose(opt)}
-                className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left font-mono text-[12px] transition-colors hover:bg-surface ${
+                className={`flex w-full items-center justify-between gap-2 rounded-[var(--r-sm)] px-2 py-1.5 text-left font-mono text-[12px] transition-colors hover:bg-card-2 ${
                   selected ? "text-ink" : "text-ink-2"
                 }`}
               >
@@ -175,7 +180,7 @@ export function ModelPicker({
   if (!options || options.models.length === 0) return null;
 
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex h-8 items-stretch overflow-hidden rounded-[var(--r)] border border-line bg-panel shadow-[inset_0_1px_0_var(--hl)]">
       <Dropdown
         label="Model"
         value={model}
@@ -184,13 +189,16 @@ export function ModelPicker({
         disabled={disabled}
       />
       {options.efforts.length > 0 ? (
-        <Dropdown
-          label="Effort"
-          value={effort}
-          options={options.efforts}
-          onSelect={(next) => onChange(model, next)}
-          disabled={disabled}
-        />
+        <>
+          <span aria-hidden className="w-px shrink-0 bg-line-subtle" />
+          <Dropdown
+            label="Effort"
+            value={effort}
+            options={options.efforts}
+            onSelect={(next) => onChange(model, next)}
+            disabled={disabled}
+          />
+        </>
       ) : null}
     </div>
   );
