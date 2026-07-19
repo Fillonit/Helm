@@ -268,6 +268,16 @@ impl Store {
         Ok(())
     }
 
+    /// Permanently remove a session and everything that references it. Children
+    /// go first because foreign keys are enforced (`PRAGMA foreign_keys = ON`).
+    pub fn delete_session(&self, id: i64) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM usage WHERE session_id = ?1", [id])?;
+        conn.execute("DELETE FROM events WHERE session_id = ?1", [id])?;
+        conn.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     pub fn set_session_resume_token(&self, id: i64, token: &str) -> Result<(), CoreError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

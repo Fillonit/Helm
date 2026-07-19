@@ -132,6 +132,17 @@ export function resizeSession(
 }
 
 /**
+ * Close a session tab: kills its process (if live) and permanently deletes the
+ * session with its transcript and usage from the daemon.
+ */
+export function deleteSession(sessionId: number): Promise<void> {
+  return invoke("rpc", {
+    method: "session.delete",
+    params: { session_id: sessionId },
+  }) as Promise<void>;
+}
+
+/**
  * Send a line of text to a session. The daemon writes the payload verbatim, so
  * newline ownership lives here: PTY sessions are line-buffered and need a
  * trailing "\n" to submit a line, while structured (stream-json) adapters frame

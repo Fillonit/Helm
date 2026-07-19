@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { MessageSquare, Plus, Terminal } from "lucide-react";
+import { MessageSquare, Plus, Terminal, X } from "lucide-react";
 import { StatusDot } from "./ui/StatusDot";
 import type { Session } from "../lib/protocol";
 
@@ -48,12 +48,14 @@ export function SessionTabs({
   unread,
   onSelect,
   onStart,
+  onClose,
 }: {
   sessions: Session[];
   activeId: number | undefined;
   unread: Set<number>;
   onSelect: (sessionId: number) => void;
   onStart: (agent: string) => void;
+  onClose: (sessionId: number) => void;
 }): JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -125,34 +127,53 @@ export function SessionTabs({
           const Icon = kindIcon(session.adapter);
           const active = session.id === activeId;
           return (
-            <button
+            <div
               key={session.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => onSelect(session.id)}
-              className={`relative flex max-w-[160px] shrink-0 items-center gap-1.5 px-3 text-[13px] transition-colors ${
-                active ? "text-ink" : "text-ink-3 hover:text-ink-2"
-              }`}
+              className="group/tab relative flex shrink-0 items-stretch"
             >
-              <Icon size={14} strokeWidth={2} className="shrink-0" />
-              <span className="min-w-0 truncate">{session.agent}</span>
-              <StatusDot state={session.state} />
-              {!active && unread.has(session.id) ? (
-                <span
-                  className="size-1.5 shrink-0 rounded-full bg-accent"
-                  title="New activity"
-                >
-                  <span className="sr-only">New activity</span>
-                </span>
-              ) : null}
-              {active ? (
-                <span
-                  aria-hidden
-                  className="absolute inset-x-2.5 bottom-0 h-0.5 rounded-t bg-accent shadow-[0_0_10px_var(--accent)]"
-                />
-              ) : null}
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onSelect(session.id)}
+                className={`relative flex max-w-[168px] items-center gap-1.5 py-2 pl-3 pr-7 text-[13px] transition-colors ${
+                  active ? "text-ink" : "text-ink-3 hover:text-ink-2"
+                }`}
+              >
+                <Icon size={14} strokeWidth={2} className="shrink-0" />
+                <span className="min-w-0 truncate">{session.agent}</span>
+                <StatusDot state={session.state} />
+                {!active && unread.has(session.id) ? (
+                  <span
+                    className="size-1.5 shrink-0 rounded-full bg-accent"
+                    title="New activity"
+                  >
+                    <span className="sr-only">New activity</span>
+                  </span>
+                ) : null}
+                {active ? (
+                  <span
+                    aria-hidden
+                    className="absolute inset-x-2.5 bottom-0 h-0.5 rounded-t bg-accent shadow-[0_0_10px_var(--accent)]"
+                  />
+                ) : null}
+              </button>
+              <button
+                type="button"
+                aria-label={`Close ${session.agent} tab`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose(session.id);
+                }}
+                className={`absolute right-1 top-1/2 grid size-4 -translate-y-1/2 place-items-center rounded-[var(--r-sm)] text-ink-4 opacity-0 transition-all hover:bg-card hover:text-ink group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 ${
+                  active
+                    ? "pointer-events-auto opacity-100"
+                    : "pointer-events-none"
+                }`}
+              >
+                <X size={12} strokeWidth={2.25} aria-hidden />
+              </button>
+            </div>
           );
         })}
       </div>

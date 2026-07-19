@@ -12,6 +12,7 @@ import { unreadTabs, useSessions } from "../stores/sessions";
 import { useWorkspaces } from "../stores/workspaces";
 import { useDaemon } from "../stores/daemon";
 import {
+  deleteSession,
   interruptSession,
   sendToSession,
   setSessionModel,
@@ -278,6 +279,10 @@ export function WorkspaceView({
             useSessions.getState().activateSession(workspace.id, id)
           }
           onStart={(agent) => void startAgent(agent)}
+          onClose={(id) => {
+            void deleteSession(id);
+            useSessions.getState().removeSession(id);
+          }}
         />
       ) : null}
 

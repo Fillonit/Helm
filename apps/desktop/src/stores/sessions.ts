@@ -115,6 +115,7 @@ interface SessionsStore {
   hydrate: (sessionId: number) => Promise<void>;
   applyStatus: (sessionId: number, state: SessionState) => void;
   setSessions: (sessions: Session[]) => void;
+  removeSession: (sessionId: number) => void;
   activateSession: (workspaceId: number, sessionId: number) => void;
   reconcileActive: (workspaceId: number, sessionIds: number[]) => void;
 }
@@ -167,6 +168,20 @@ export const useSessions = create<SessionsStore>((set, get) => ({
         sessions[s.id] = derived ? { ...s, state: derived } : s;
       }
       return { sessions };
+    });
+  },
+  removeSession: (sessionId): void => {
+    // Drop the closed session from every map. The owning WorkspaceView's
+    // reconcileActive effect fires when the id list changes and re-picks the
+    // active tab, so no active pointer is left dangling here.
+    set((prev) => {
+      const sessions = { ...prev.sessions };
+      delete sessions[sessionId];
+      const buffers = { ...prev.buffers };
+      delete buffers[sessionId];
+      const lastSeen = { ...prev.lastSeen };
+      delete lastSeen[sessionId];
+      return { sessions, buffers, lastSeen };
     });
   },
   activateSession: (workspaceId, sessionId): void => {

@@ -358,6 +358,18 @@ impl Engine {
         Ok(())
     }
 
+    /// Close a session tab: kill its live process (if any), release the runtime
+    /// handle, and delete the session with its events/usage from the store. Any
+    /// late event the dying adapter emits fails harmlessly against the removed
+    /// row (emits are best-effort).
+    pub fn delete_session(&self, session_id: i64) -> Result<(), CoreError> {
+        if let Some(tx) = self.runtime.sender_for(session_id) {
+            let _ = tx.send(crate::adapters::AdapterMsg::Kill);
+        }
+        self.runtime.remove(session_id);
+        self.store.delete_session(session_id)
+    }
+
     /// Resize a live PTY session to match the frontend terminal viewport. A
     /// no-op for sessions without a live handle or for structured adapters
     /// (which ignore `Resize`), so it never errors on a missing/idle session.
