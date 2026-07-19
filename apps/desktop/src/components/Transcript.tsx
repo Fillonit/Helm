@@ -5,7 +5,7 @@ import { ToolCard } from "./cards/ToolCard";
 import { CostTick } from "./cards/CostTick";
 import { StatusDot } from "./ui/StatusDot";
 import { pairToolEvents, type TranscriptItem } from "./cards/toolPairing";
-import type { EventEnvelope } from "../lib/protocol";
+import type { EventEnvelope, SessionState } from "../lib/protocol";
 
 const STICK_THRESHOLD_PX = 80;
 const STAGGER_MS = 30;
@@ -60,12 +60,18 @@ function renderItem(item: TranscriptItem): JSX.Element {
  */
 export function Transcript({
   events,
+  state,
 }: {
   events: EventEnvelope[];
+  state?: SessionState;
 }): JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
-  const items = pairToolEvents(events);
+  // Status transitions are ambient (shown in the workspace header), not thread
+  // content — rendering a divider per transition buries the actual
+  // conversation. Keep only the messages, tool cards, and cost ticks; surface
+  // "working" as a single live footer below instead.
+  const items = pairToolEvents(events).filter((item) => item.kind !== "status");
 
   // Index from which items are "new" this render, for stagger timing.
   const prevCountRef = useRef(0);
@@ -118,6 +124,12 @@ export function Transcript({
               </div>
             );
           })}
+          {state === "running" ? (
+            <div className="flex items-center gap-2 py-1 text-[12px] text-ink-3">
+              <StatusDot state="running" decorative />
+              <span>Working…</span>
+            </div>
+          ) : null}
         </div>
       </div>
 

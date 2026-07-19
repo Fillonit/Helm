@@ -219,7 +219,11 @@ export function WorkspaceView({
           />
         ) : (
           <>
-            <Transcript key={active.id} events={buffer?.events ?? []} />
+            <Transcript
+              key={active.id}
+              events={buffer?.events ?? []}
+              state={state}
+            />
             <Composer
               key={active.id}
               agent={active.agent}
