@@ -7,7 +7,13 @@ import type { MessageItem } from "./toolPairing";
  * avatar + role-label + prose layout; system lines (e.g. a model/effort switch)
  * render as a compact accent chip rather than loose italic text.
  */
-export function MessageCard({ item }: { item: MessageItem }): JSX.Element {
+export function MessageCard({
+  item,
+  workspaceId,
+}: {
+  item: MessageItem;
+  workspaceId: number;
+}): JSX.Element {
   if (item.role === "system") {
     return (
       <div className="flex pl-[39px]">
@@ -54,7 +60,7 @@ export function MessageCard({ item }: { item: MessageItem }): JSX.Element {
             {item.text}
           </div>
         ) : (
-          <Markdown text={item.text} />
+          <Markdown text={item.text} workspaceId={workspaceId} />
         )}
       </div>
     </div>

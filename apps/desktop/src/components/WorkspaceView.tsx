@@ -310,7 +310,11 @@ export function WorkspaceView({
             <TerminalPane sessionId={active.id} events={buffer?.events ?? []} />
           ) : (
             <>
-              <Transcript events={buffer?.events ?? []} state={state} />
+              <Transcript
+                events={buffer?.events ?? []}
+                state={state}
+                workspaceId={workspace.id}
+              />
               <Composer
                 agent={active.agent}
                 state={state}

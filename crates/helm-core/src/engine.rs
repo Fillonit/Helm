@@ -194,6 +194,67 @@ impl Engine {
             .await
     }
 
+    /// Read a workspace file's contents for the in-app previewer. The path is
+    /// treated as relative to the workspace worktree and validated defensively:
+    /// absolute paths and any `..` component are rejected, and after joining and
+    /// canonicalizing both the worktree root and the target, the target must
+    /// still live inside the root (guards against traversal and symlink escape).
+    /// Files larger than 1 MiB or that aren't valid UTF-8 are rejected so the
+    /// previewer never has to render huge or binary blobs.
+    pub async fn read_file(&self, workspace_id: i64, path: &str) -> Result<String, CoreError> {
+        const MAX_BYTES: u64 = 1024 * 1024; // 1 MiB
+
+        let workspace = self.store.get_workspace(workspace_id)?;
+        let rel = Path::new(path);
+        if rel.is_absolute() {
+            return Err(CoreError::Setup(format!("refusing absolute path: {path}")));
+        }
+        if rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(CoreError::Setup(format!(
+                "refusing path with `..` component: {path}"
+            )));
+        }
+
+        let root = Path::new(&workspace.worktree_path);
+        let target = root.join(rel);
+
+        // Canonicalize both ends and confirm the target stays within the root.
+        // Canonicalizing the target also resolves symlinks, so a link pointing
+        // outside the worktree is caught here.
+        let root_real = tokio::fs::canonicalize(root)
+            .await
+            .map_err(|e| CoreError::Setup(format!("cannot resolve worktree: {e}")))?;
+        let target_real = tokio::fs::canonicalize(&target)
+            .await
+            .map_err(|_| CoreError::NotFound(format!("file {path}")))?;
+        if !target_real.starts_with(&root_real) {
+            return Err(CoreError::Setup(format!(
+                "refusing path outside worktree: {path}"
+            )));
+        }
+
+        let meta = tokio::fs::metadata(&target_real)
+            .await
+            .map_err(|_| CoreError::NotFound(format!("file {path}")))?;
+        if !meta.is_file() {
+            return Err(CoreError::Setup(format!("not a file: {path}")));
+        }
+        if meta.len() > MAX_BYTES {
+            return Err(CoreError::Setup(format!(
+                "file too large to preview (> 1 MiB): {path}"
+            )));
+        }
+
+        let bytes = tokio::fs::read(&target_real)
+            .await
+            .map_err(|e| CoreError::Setup(format!("cannot read {path}: {e}")))?;
+        String::from_utf8(bytes)
+            .map_err(|_| CoreError::Setup(format!("cannot preview binary file: {path}")))
+    }
+
     pub fn create_session(
         &self,
         workspace_id: i64,
@@ -1088,6 +1149,51 @@ done
             std::fs::read_to_string(wt.join("work.txt")).unwrap(),
             "good state\n"
         );
+    }
+
+    #[tokio::test]
+    async fn read_file_returns_contents_and_rejects_traversal_and_binary() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine();
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine
+            .create_workspace(p.id, "read", "helm/read", "main")
+            .await
+            .unwrap();
+        let wt = std::path::PathBuf::from(&w.worktree_path);
+
+        // A normal file returns its contents.
+        assert_eq!(
+            engine.read_file(w.id, "README.md").await.unwrap(),
+            "# test\n"
+        );
+
+        // A `..` path is rejected before any read.
+        assert!(matches!(
+            engine.read_file(w.id, "../escape.txt").await,
+            Err(CoreError::Setup(_))
+        ));
+
+        // An absolute path is rejected.
+        assert!(matches!(
+            engine.read_file(w.id, "/etc/passwd").await,
+            Err(CoreError::Setup(_))
+        ));
+
+        // A binary (non-UTF-8) file cannot be previewed.
+        std::fs::write(wt.join("blob.bin"), [0xff, 0xfe, 0x00, 0x01]).unwrap();
+        assert!(matches!(
+            engine.read_file(w.id, "blob.bin").await,
+            Err(CoreError::Setup(_))
+        ));
+
+        // A missing file is NotFound.
+        assert!(matches!(
+            engine.read_file(w.id, "nope.txt").await,
+            Err(CoreError::NotFound(_))
+        ));
     }
 
     #[tokio::test]

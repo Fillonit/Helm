@@ -21,10 +21,10 @@ const STATUS_LABEL: Record<string, string> = {
   interrupted: "Interrupted",
 };
 
-function renderItem(item: TranscriptItem): JSX.Element {
+function renderItem(item: TranscriptItem, workspaceId: number): JSX.Element {
   switch (item.kind) {
     case "message":
-      return <MessageCard item={item} />;
+      return <MessageCard item={item} workspaceId={workspaceId} />;
     case "tool":
       return <ToolCard item={item} />;
     case "cost":
@@ -61,9 +61,11 @@ function renderItem(item: TranscriptItem): JSX.Element {
 export function Transcript({
   events,
   state,
+  workspaceId,
 }: {
   events: EventEnvelope[];
   state?: SessionState;
+  workspaceId: number;
 }): JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
@@ -120,7 +122,7 @@ export function Transcript({
                 className="card-in"
                 style={{ animationDelay: `${delay}ms` }}
               >
-                {renderItem(item)}
+                {renderItem(item, workspaceId)}
               </div>
             );
           })}

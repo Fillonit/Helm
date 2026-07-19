@@ -1,5 +1,7 @@
+import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { FilePreview } from "../FilePreview";
 
 // All markdown styling lives here as descendant utilities on one wrapper, so the
 // rendered HTML stays token-styled (no raw colors) and consistent with the app.
@@ -29,14 +31,67 @@ const MD =
   "[&_td]:border [&_td]:border-line-subtle [&_td]:px-2 [&_td]:py-1";
 
 /**
+ * A file link is a relative path with no URL scheme (no `foo:` prefix) and no
+ * `#` anchor — e.g. `README.md` or `src/foo.ts`. Those open the in-app
+ * previewer; anything else (http/https/mailto/#anchor) stays a normal link.
+ */
+function isFileLink(href: string | undefined): href is string {
+  return (
+    href !== undefined &&
+    href.length > 0 &&
+    !/^[a-z][a-z0-9+.-]*:/i.test(href) &&
+    !href.startsWith("#")
+  );
+}
+
+/**
  * Render assistant message text as GitHub-flavoured markdown, styled through the
  * design tokens. Used for structured-agent chat (never PTY output, which xterm
- * renders raw).
+ * renders raw). Links to workspace files (relative paths) open an in-app
+ * preview overlay instead of navigating; external links open normally.
  */
-export function Markdown({ text }: { text: string }): JSX.Element {
+export function Markdown({
+  text,
+  workspaceId,
+}: {
+  text: string;
+  workspaceId: number;
+}): JSX.Element {
+  const [preview, setPreview] = useState<string | null>(null);
   return (
     <div className={MD}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          a({ href, children }) {
+            if (isFileLink(href)) {
+              return (
+                <button
+                  type="button"
+                  className="text-accent underline underline-offset-2"
+                  onClick={() => setPreview(href)}
+                >
+                  {children}
+                </button>
+              );
+            }
+            return (
+              <a href={href} target="_blank" rel="noreferrer">
+                {children}
+              </a>
+            );
+          },
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+      {preview !== null ? (
+        <FilePreview
+          workspaceId={workspaceId}
+          path={preview}
+          onClose={() => setPreview(null)}
+        />
+      ) : null}
     </div>
   );
 }

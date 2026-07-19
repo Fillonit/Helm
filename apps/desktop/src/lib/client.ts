@@ -92,6 +92,15 @@ export function fileDiff(workspaceId: number, path: string): Promise<string> {
   }) as Promise<string>;
 }
 
+/** Read a workspace file's contents (relative to the worktree) for the in-app
+ * previewer. Rejected server-side for traversal, oversized, or binary files. */
+export function readFile(workspaceId: number, path: string): Promise<string> {
+  return invoke("rpc", {
+    method: "workspace.read_file",
+    params: { workspace_id: workspaceId, path },
+  }) as Promise<string>;
+}
+
 /** List the slash commands and skills available in a workspace, for the
  * composer's autocomplete (custom commands, skills, and built-ins). */
 export function workspaceCommands(
