@@ -6,16 +6,23 @@ import { WorkspaceView } from "./components/WorkspaceView";
 import { ChangesPanel } from "./components/ChangesPanel";
 import { DaemonBanner } from "./components/DaemonBanner";
 import { AddProjectDialog } from "./components/AddProjectDialog";
+import { EditProjectDialog } from "./components/EditProjectDialog";
 import { NewWorkspaceDialog } from "./components/NewWorkspaceDialog";
 import { Button } from "./components/ui/Button";
+import { Dialog } from "./components/ui/Dialog";
 import { useWorkspaces } from "./stores/workspaces";
 import { useSessions } from "./stores/sessions";
 import { useDaemon } from "./stores/daemon";
 import { daemonStatus, listSessions } from "./lib/client";
 import { toggleMaximize } from "./lib/window";
+import type { Project } from "./lib/protocol";
 
 type DialogState =
-  { kind: "project" } | { kind: "workspace"; projectId: number } | null;
+  | { kind: "project" }
+  | { kind: "workspace"; projectId: number }
+  | { kind: "edit-project"; project: Project }
+  | { kind: "delete-project"; project: Project }
+  | null;
 
 function EmptyState({
   icon,
@@ -131,6 +138,12 @@ export default function App(): JSX.Element {
         onNewWorkspace={(projectId) =>
           setDialog({ kind: "workspace", projectId })
         }
+        onEditProject={(project) =>
+          setDialog({ kind: "edit-project", project })
+        }
+        onDeleteProject={(project) =>
+          setDialog({ kind: "delete-project", project })
+        }
       />
       <main className="flex min-w-0 flex-1 flex-col bg-bg">
         <div
@@ -151,6 +164,37 @@ export default function App(): JSX.Element {
           projectId={dialog.projectId}
           onClose={() => setDialog(null)}
         />
+      ) : null}
+      {dialog?.kind === "edit-project" ? (
+        <EditProjectDialog
+          project={dialog.project}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog?.kind === "delete-project" ? (
+        <Dialog title="Delete project" onClose={() => setDialog(null)}>
+          <p className="text-[13px] text-ink-2">
+            Delete{" "}
+            <span className="font-medium text-ink">{dialog.project.name}</span>?
+            This removes its workspaces, worktrees, and Helm history. Your
+            repository and its branches are untouched.
+          </p>
+          <div className="mt-5 flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setDialog(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                const id = dialog.project.id;
+                setDialog(null);
+                void useWorkspaces.getState().removeProject(id);
+              }}
+            >
+              Delete project
+            </Button>
+          </div>
+        </Dialog>
       ) : null}
     </div>
   );

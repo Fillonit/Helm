@@ -11,8 +11,10 @@ import {
   archiveWorkspace,
   createProject,
   createWorkspace,
+  deleteProject,
   listProjects,
   listWorkspaces,
+  updateProject,
   workspaceChangedFiles,
 } from "../lib/client";
 
@@ -38,6 +40,11 @@ interface WorkspacesStore {
   loadProjects: () => Promise<void>;
   loadWorkspaces: (projectId: number) => Promise<void>;
   addProject: (input: CreateProjectInput) => Promise<Project>;
+  editProject: (
+    projectId: number,
+    input: { name: string; base_branch: string; setup_script?: string },
+  ) => Promise<void>;
+  removeProject: (projectId: number) => Promise<void>;
   addWorkspace: (projectId: number, name: string) => Promise<Workspace>;
   archive: (workspaceId: number) => Promise<void>;
   select: (workspaceId: number) => void;
@@ -70,6 +77,28 @@ export const useWorkspaces = create<WorkspacesStore>((set, get) => ({
     const project = await createProject(input);
     set((prev) => ({ projects: [...prev.projects, project] }));
     return project;
+  },
+  editProject: async (projectId, input): Promise<void> => {
+    const updated = await updateProject(projectId, input);
+    set((prev) => ({
+      projects: prev.projects.map((p) => (p.id === projectId ? updated : p)),
+    }));
+  },
+  removeProject: async (projectId): Promise<void> => {
+    await deleteProject(projectId);
+    set((prev) => {
+      const removed = prev.workspacesByProject[projectId] ?? [];
+      const workspacesByProject = { ...prev.workspacesByProject };
+      delete workspacesByProject[projectId];
+      const selectedGone = removed.some(
+        (w) => w.id === prev.selectedWorkspaceId,
+      );
+      return {
+        projects: prev.projects.filter((p) => p.id !== projectId),
+        workspacesByProject,
+        selectedWorkspaceId: selectedGone ? null : prev.selectedWorkspaceId,
+      };
+    });
   },
   addWorkspace: async (projectId, name): Promise<Workspace> => {
     const workspace = await createWorkspace(projectId, name);

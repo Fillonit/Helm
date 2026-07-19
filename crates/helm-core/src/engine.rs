@@ -52,6 +52,38 @@ impl Engine {
         self.store.list_projects()
     }
 
+    pub fn update_project(
+        &self,
+        project_id: i64,
+        name: &str,
+        base_branch: &str,
+        setup_script: Option<&str>,
+    ) -> Result<Project, CoreError> {
+        self.store
+            .update_project(project_id, name, base_branch, setup_script)
+    }
+
+    /// Delete a project: tear down every workspace's live sessions and remove
+    /// its Helm worktree, then delete all Helm records for the project. The
+    /// source repository and its branches are left untouched.
+    pub async fn delete_project(&self, project_id: i64) -> Result<(), CoreError> {
+        let project = self.store.get_project(project_id)?;
+        for w in self.store.list_workspaces(project_id)? {
+            for s in self.store.list_sessions(w.id)? {
+                if let Some(tx) = self.runtime.sender_for(s.id) {
+                    let _ = tx.send(crate::adapters::AdapterMsg::Kill);
+                }
+                self.runtime.remove(s.id);
+            }
+            // Best-effort: force-remove handles dirty/stale/already-gone worktrees.
+            let _ = self
+                .worktrees
+                .remove_force(Path::new(&project.repo_path), Path::new(&w.worktree_path))
+                .await;
+        }
+        self.store.delete_project(project_id)
+    }
+
     pub async fn create_workspace(
         &self,
         project_id: i64,

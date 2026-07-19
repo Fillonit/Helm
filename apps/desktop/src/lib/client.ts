@@ -27,6 +27,23 @@ export function createProject(input: CreateProjectInput): Promise<Project> {
   }) as Promise<Project>;
 }
 
+export function updateProject(
+  projectId: number,
+  input: { name: string; base_branch: string; setup_script?: string },
+): Promise<Project> {
+  return invoke("rpc", {
+    method: "project.update",
+    params: { project_id: projectId, ...input },
+  }) as Promise<Project>;
+}
+
+export function deleteProject(projectId: number): Promise<void> {
+  return invoke("rpc", {
+    method: "project.delete",
+    params: { project_id: projectId },
+  }) as Promise<void>;
+}
+
 export function listWorkspaces(projectId: number): Promise<Workspace[]> {
   return invoke("rpc", {
     method: "workspace.list",

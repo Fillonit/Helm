@@ -109,6 +109,58 @@ impl Store {
         })
     }
 
+    /// Rename / re-configure a project. `repo_path` is immutable (worktrees
+    /// derive from it), so only name, base branch, and setup script change.
+    pub fn update_project(
+        &self,
+        id: i64,
+        name: &str,
+        base_branch: &str,
+        setup_script: Option<&str>,
+    ) -> Result<Project, CoreError> {
+        {
+            let conn = self.conn.lock().unwrap();
+            let n = conn.execute(
+                "UPDATE projects SET name = ?1, base_branch = ?2, setup_script = ?3 WHERE id = ?4",
+                rusqlite::params![name, base_branch, setup_script, id],
+            )?;
+            if n == 0 {
+                return Err(CoreError::NotFound(format!("project {id}")));
+            }
+        }
+        self.get_project(id)
+    }
+
+    /// Delete a project and every Helm record under it (workspaces, sessions,
+    /// events, usage, checkpoints). Children go first because foreign keys are
+    /// enforced. The user's real repository and branches are never touched — the
+    /// engine removes only Helm-managed worktrees.
+    pub fn delete_project(&self, id: i64) -> Result<(), CoreError> {
+        let conn = self.conn.lock().unwrap();
+        let ws_of_project = "SELECT id FROM workspaces WHERE project_id = ?1";
+        let sess_of_project =
+            format!("SELECT id FROM sessions WHERE workspace_id IN ({ws_of_project})");
+        conn.execute(
+            &format!("DELETE FROM usage WHERE session_id IN ({sess_of_project})"),
+            [id],
+        )?;
+        conn.execute(
+            &format!("DELETE FROM events WHERE session_id IN ({sess_of_project})"),
+            [id],
+        )?;
+        conn.execute(
+            &format!("DELETE FROM sessions WHERE workspace_id IN ({ws_of_project})"),
+            [id],
+        )?;
+        conn.execute(
+            &format!("DELETE FROM checkpoints WHERE workspace_id IN ({ws_of_project})"),
+            [id],
+        )?;
+        conn.execute("DELETE FROM workspaces WHERE project_id = ?1", [id])?;
+        conn.execute("DELETE FROM projects WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
     pub fn list_projects(&self) -> Result<Vec<Project>, CoreError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(

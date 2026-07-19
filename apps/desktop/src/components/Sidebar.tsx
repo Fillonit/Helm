@@ -1,11 +1,16 @@
-import { Plus, Settings } from "lucide-react";
-import type { ReactNode } from "react";
+import { MoreHorizontal, Pencil, Plus, Settings, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { StatusDot } from "./ui/StatusDot";
 import { useWorkspaces } from "../stores/workspaces";
 import { sidebarState, useSessions } from "../stores/sessions";
 import { useDaemon } from "../stores/daemon";
 import { toggleMaximize } from "../lib/window";
-import type { Session, SessionState, Workspace } from "../lib/protocol";
+import type {
+  Project,
+  Session,
+  SessionState,
+  Workspace,
+} from "../lib/protocol";
 
 function IconButton({
   label,
@@ -104,21 +109,98 @@ function WorkspaceRow({
   );
 }
 
+/** Hover-revealed ⋯ menu on a project header: Edit / Delete. */
+function ProjectMenu({
+  name,
+  onEdit,
+  onDelete,
+}: {
+  name: string;
+  onEdit: () => void;
+  onDelete: () => void;
+}): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: MouseEvent): void => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const choose = (fn: () => void): void => {
+    setOpen(false);
+    fn();
+  };
+
+  return (
+    <div ref={rootRef} className="relative">
+      <IconButton label={`${name} options`} onClick={() => setOpen((o) => !o)}>
+        <MoreHorizontal size={13} strokeWidth={2} />
+      </IconButton>
+      {open ? (
+        <div
+          role="menu"
+          className="popover-in absolute right-0 top-7 z-20 w-40 rounded-[var(--r-lg)] border border-line bg-card p-1 shadow-[var(--shadow-pop)]"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => choose(onEdit)}
+            className="flex w-full items-center gap-2.5 rounded-[var(--r-sm)] px-2 py-1.5 text-left text-[13px] text-ink-2 transition-colors hover:bg-card-2 hover:text-ink"
+          >
+            <Pencil size={13} strokeWidth={2} className="shrink-0 text-ink-3" />
+            Edit project
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => choose(onDelete)}
+            className="flex w-full items-center gap-2.5 rounded-[var(--r-sm)] px-2 py-1.5 text-left text-[13px] text-[var(--status-error)] transition-colors hover:bg-[color-mix(in_srgb,var(--status-error)_12%,transparent)]"
+          >
+            <Trash2 size={13} strokeWidth={2} className="shrink-0" />
+            Delete project
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function GroupHeader({
   label,
   actionLabel,
   onAction,
+  onEdit,
+  onDelete,
 }: {
   label: string;
   actionLabel: string;
   onAction: () => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
 }): JSX.Element {
   return (
     <div className="group/head flex items-center justify-between px-2 pb-1.5 pt-3">
       <span className="min-w-0 truncate text-[10.5px] font-semibold uppercase tracking-[0.09em] text-ink-4">
         {label}
       </span>
-      <span className="opacity-0 transition-opacity group-hover/head:opacity-100">
+      <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/head:opacity-100">
+        {onEdit && onDelete ? (
+          <ProjectMenu name={label} onEdit={onEdit} onDelete={onDelete} />
+        ) : null}
         <IconButton label={actionLabel} onClick={onAction}>
           <Plus size={13} strokeWidth={2} />
         </IconButton>
@@ -130,9 +212,13 @@ function GroupHeader({
 export function Sidebar({
   onAddProject,
   onNewWorkspace,
+  onEditProject,
+  onDeleteProject,
 }: {
   onAddProject: () => void;
   onNewWorkspace: (projectId: number) => void;
+  onEditProject: (project: Project) => void;
+  onDeleteProject: (project: Project) => void;
 }): JSX.Element {
   const projects = useWorkspaces((s) => s.projects);
   const workspacesByProject = useWorkspaces((s) => s.workspacesByProject);
@@ -165,6 +251,8 @@ export function Sidebar({
                 label={project.name}
                 actionLabel={`New workspace in ${project.name}`}
                 onAction={() => onNewWorkspace(project.id)}
+                onEdit={() => onEditProject(project)}
+                onDelete={() => onDeleteProject(project)}
               />
               {workspaces.map((workspace) => (
                 <WorkspaceRow

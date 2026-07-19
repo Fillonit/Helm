@@ -258,6 +258,24 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
                 .map_err(engine_err)?;
             Ok(serde_json::to_value(project).unwrap())
         }
+        "project.update" => {
+            let project = engine
+                .update_project(
+                    field_i64(p, "project_id")?,
+                    field_str(p, "name")?,
+                    field_str(p, "base_branch")?,
+                    p["setup_script"].as_str(),
+                )
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(project).unwrap())
+        }
+        "project.delete" => {
+            engine
+                .delete_project(field_i64(p, "project_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(Value::Null)
+        }
         "project.list" => {
             Ok(serde_json::to_value(engine.list_projects().map_err(engine_err)?).unwrap())
         }
