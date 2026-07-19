@@ -305,7 +305,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "cx").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "cx", "helm/cx", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "codex", AdapterMode::Structured)
             .unwrap();
@@ -388,7 +391,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "cx").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "cx", "helm/cx", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "codex", AdapterMode::Structured)
             .unwrap();
@@ -496,7 +502,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "cx").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "cx", "helm/cx", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "codex", AdapterMode::Structured)
             .unwrap();
@@ -562,7 +571,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "cx").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "cx", "helm/cx", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "codex", AdapterMode::Structured)
             .unwrap();

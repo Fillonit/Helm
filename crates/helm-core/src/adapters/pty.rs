@@ -212,7 +212,10 @@ mod tests {
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "pty").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "pty", "helm/pty", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "cat", AdapterMode::Pty)
             .unwrap();

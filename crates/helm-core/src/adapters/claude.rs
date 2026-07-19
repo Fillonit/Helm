@@ -315,7 +315,10 @@ done
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "cl").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "cl", "helm/cl", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "claude", AdapterMode::Structured)
             .unwrap();
@@ -407,7 +410,10 @@ done
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "cl").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "cl", "helm/cl", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "claude", AdapterMode::Structured)
             .unwrap();
@@ -491,7 +497,10 @@ done
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "cl").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "cl", "helm/cl", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "claude", AdapterMode::Structured)
             .unwrap();

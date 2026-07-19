@@ -53,12 +53,20 @@ export function listWorkspaces(projectId: number): Promise<Workspace[]> {
 
 export function createWorkspace(
   projectId: number,
-  name: string,
+  input: { name?: string; branch: string; base_branch: string },
 ): Promise<Workspace> {
   return invoke("rpc", {
     method: "workspace.create",
-    params: { project_id: projectId, name },
+    params: { project_id: projectId, ...input },
   }) as Promise<Workspace>;
+}
+
+/** List the repo's local branch names, for the base-branch picker. */
+export function projectBranches(projectId: number): Promise<string[]> {
+  return invoke("rpc", {
+    method: "workspace.branches",
+    params: { project_id: projectId },
+  }) as Promise<string[]>;
 }
 
 export function archiveWorkspace(id: number): Promise<void> {

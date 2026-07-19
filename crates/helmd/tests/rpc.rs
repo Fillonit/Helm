@@ -85,7 +85,7 @@ async fn full_project_workspace_flow_over_socket() {
         3,
         "workspace.create",
         serde_json::json!({
-            "project_id": project_id, "name": "feat-y"
+            "project_id": project_id, "name": "feat-y", "branch": "helm/feat-y", "base_branch": "main"
         }),
     )
     .await;
@@ -119,7 +119,7 @@ async fn changed_files_over_socket() {
         &mut c,
         2,
         "workspace.create",
-        serde_json::json!({"project_id": pid, "name": "changes"}),
+        serde_json::json!({"project_id": pid, "name": "changes", "branch": "helm/changes", "base_branch": "main"}),
     )
     .await;
     let wres = w.result.unwrap();
@@ -186,7 +186,10 @@ async fn subscribe_delivers_backlog_then_live_events() {
     let p = engine
         .create_project("demo", &repo.path().to_string_lossy(), "main", None)
         .unwrap();
-    let w = engine.create_workspace(p.id, "sub").await.unwrap();
+    let w = engine
+        .create_workspace(p.id, "sub", "helm/sub", "main")
+        .await
+        .unwrap();
     let s = engine
         .create_session(w.id, "claude-code", helm_protocol::AdapterMode::Structured)
         .unwrap();
@@ -303,7 +306,10 @@ async fn subscribe_dedupes_backlog_and_live_across_boundary() {
     let p = engine
         .create_project("demo", &repo.path().to_string_lossy(), "main", None)
         .unwrap();
-    let w = engine.create_workspace(p.id, "sub").await.unwrap();
+    let w = engine
+        .create_workspace(p.id, "sub", "helm/sub", "main")
+        .await
+        .unwrap();
     let s = engine
         .create_session(w.id, "claude-code", helm_protocol::AdapterMode::Structured)
         .unwrap();
@@ -360,7 +366,10 @@ async fn subscribe_catches_up_from_nonzero_after_seq() {
     let p = engine
         .create_project("demo", &repo.path().to_string_lossy(), "main", None)
         .unwrap();
-    let w = engine.create_workspace(p.id, "sub").await.unwrap();
+    let w = engine
+        .create_workspace(p.id, "sub", "helm/sub", "main")
+        .await
+        .unwrap();
     let s = engine
         .create_session(w.id, "claude-code", helm_protocol::AdapterMode::Structured)
         .unwrap();
@@ -420,7 +429,10 @@ async fn abrupt_disconnect_of_subscriber_does_not_wedge_server() {
     let p = engine
         .create_project("demo", &repo.path().to_string_lossy(), "main", None)
         .unwrap();
-    let w = engine.create_workspace(p.id, "leak").await.unwrap();
+    let w = engine
+        .create_workspace(p.id, "leak", "helm/leak", "main")
+        .await
+        .unwrap();
     let s = engine
         .create_session(w.id, "x", helm_protocol::AdapterMode::Pty)
         .unwrap();
@@ -506,7 +518,7 @@ async fn full_session_lifecycle_over_socket() {
         &mut c,
         2,
         "workspace.create",
-        serde_json::json!({"project_id": pid, "name": "s"}),
+        serde_json::json!({"project_id": pid, "name": "s", "branch": "helm/s", "base_branch": "main"}),
     )
     .await;
     let wid = w.result.unwrap()["id"].as_i64().unwrap();
@@ -641,7 +653,10 @@ async fn checkpoint_restore_over_socket() {
     let p = engine
         .create_project("demo", &repo.path().to_string_lossy(), "main", None)
         .unwrap();
-    let w = engine.create_workspace(p.id, "cr").await.unwrap();
+    let w = engine
+        .create_workspace(p.id, "cr", "helm/cr", "main")
+        .await
+        .unwrap();
     let wt = std::path::PathBuf::from(&w.worktree_path);
     let session = engine
         .start_session(w.id, "claude", None, None)
@@ -742,7 +757,7 @@ done
         &mut c,
         2,
         "workspace.create",
-        serde_json::json!({"project_id": pid, "name": "structured"}),
+        serde_json::json!({"project_id": pid, "name": "structured", "branch": "helm/structured", "base_branch": "main"}),
     )
     .await;
     let wid = w.result.unwrap()["id"].as_i64().unwrap();
@@ -843,7 +858,10 @@ async fn agent_options_and_set_model_over_socket() {
     let p = engine
         .create_project("d", &repo.path().to_string_lossy(), "main", None)
         .unwrap();
-    let w = engine.create_workspace(p.id, "s").await.unwrap();
+    let w = engine
+        .create_workspace(p.id, "s", "helm/s", "main")
+        .await
+        .unwrap();
     let s = call(
         &mut c,
         2,

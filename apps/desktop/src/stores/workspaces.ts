@@ -45,7 +45,10 @@ interface WorkspacesStore {
     input: { name: string; base_branch: string; setup_script?: string },
   ) => Promise<void>;
   removeProject: (projectId: number) => Promise<void>;
-  addWorkspace: (projectId: number, name: string) => Promise<Workspace>;
+  addWorkspace: (
+    projectId: number,
+    input: { name?: string; branch: string; base_branch: string },
+  ) => Promise<Workspace>;
   archive: (workspaceId: number) => Promise<void>;
   select: (workspaceId: number) => void;
   refreshChangedFiles: (workspaceId: number) => Promise<void>;
@@ -100,8 +103,8 @@ export const useWorkspaces = create<WorkspacesStore>((set, get) => ({
       };
     });
   },
-  addWorkspace: async (projectId, name): Promise<Workspace> => {
-    const workspace = await createWorkspace(projectId, name);
+  addWorkspace: async (projectId, input): Promise<Workspace> => {
+    const workspace = await createWorkspace(projectId, input);
     set((prev) => ({
       workspacesByProject: {
         ...prev.workspacesByProject,

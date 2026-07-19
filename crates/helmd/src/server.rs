@@ -280,11 +280,25 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
             Ok(serde_json::to_value(engine.list_projects().map_err(engine_err)?).unwrap())
         }
         "workspace.create" => {
+            let branch = field_str(p, "branch")?;
+            let base_branch = field_str(p, "base_branch")?;
+            // `name` is optional: fall back to the branch's last path segment
+            // (e.g. `helm/fix-login` -> `fix-login`) when the caller omits it.
+            let name = optional_field_str(p, "name")?
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| branch.rsplit('/').next().unwrap_or(branch).to_string());
             let workspace = engine
-                .create_workspace(field_i64(p, "project_id")?, field_str(p, "name")?)
+                .create_workspace(field_i64(p, "project_id")?, &name, branch, base_branch)
                 .await
                 .map_err(engine_err)?;
             Ok(serde_json::to_value(workspace).unwrap())
+        }
+        "workspace.branches" => {
+            let branches = engine
+                .list_branches(field_i64(p, "project_id")?)
+                .await
+                .map_err(engine_err)?;
+            Ok(serde_json::to_value(branches).unwrap())
         }
         "workspace.list" => {
             let list = engine

@@ -88,32 +88,60 @@ impl Engine {
         &self,
         project_id: i64,
         name: &str,
+        branch: &str,
+        base_branch: &str,
     ) -> Result<Workspace, CoreError> {
         if name.trim().is_empty() {
             return Err(CoreError::Setup("workspace name cannot be empty".into()));
         }
+        if branch.trim().is_empty() {
+            return Err(CoreError::Setup("branch name cannot be empty".into()));
+        }
+        if base_branch.trim().is_empty() {
+            return Err(CoreError::Setup("base branch cannot be empty".into()));
+        }
         let project = self.store.get_project(project_id)?;
-        let branch = format!("helm/{name}");
         let wt_path = self
             .worktrees
             .create(
                 Path::new(&project.repo_path),
-                &project.base_branch,
-                &branch,
+                base_branch,
+                branch,
                 &project.name,
             )
             .await?;
         let workspace = self.store.create_workspace(
             project_id,
             name,
-            &branch,
+            branch,
             &wt_path.to_string_lossy(),
-            &project.base_branch,
+            base_branch,
         )?;
         if let Some(script) = &project.setup_script {
             run_setup_script(&wt_path, script).await?;
         }
         Ok(workspace)
+    }
+
+    /// List the repo's local branch names for the base-branch picker. Reads
+    /// `git branch` in the project's repo, returning sorted, unique, non-empty
+    /// short names.
+    pub async fn list_branches(&self, project_id: i64) -> Result<Vec<String>, CoreError> {
+        let project = self.store.get_project(project_id)?;
+        let out = crate::git::run(
+            Path::new(&project.repo_path),
+            &["branch", "--format=%(refname:short)"],
+        )
+        .await?;
+        let mut branches: Vec<String> = out
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .map(|l| l.to_string())
+            .collect();
+        branches.sort();
+        branches.dedup();
+        Ok(branches)
     }
 
     pub fn list_workspaces(&self, project_id: i64) -> Result<Vec<Workspace>, CoreError> {
@@ -559,7 +587,10 @@ mod tests {
             )
             .unwrap();
 
-        let w = engine.create_workspace(p.id, "feat-x").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "feat-x", "helm/feat-x", "main")
+            .await
+            .unwrap();
 
         assert_eq!(w.branch, "helm/feat-x");
         let wt = std::path::Path::new(&w.worktree_path);
@@ -575,7 +606,7 @@ mod tests {
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
 
-        let result = engine.create_workspace(p.id, "   ").await;
+        let result = engine.create_workspace(p.id, "   ", "helm/x", "main").await;
         assert!(matches!(result, Err(CoreError::Setup(_))));
         // No worktree or row is created for an invalid name.
         assert_eq!(engine.list_workspaces(p.id).unwrap().len(), 0);
@@ -589,7 +620,9 @@ mod tests {
             .create_project("p", &repo.path().to_string_lossy(), "main", Some("exit 7"))
             .unwrap();
 
-        let result = engine.create_workspace(p.id, "feat-fail").await;
+        let result = engine
+            .create_workspace(p.id, "feat-fail", "helm/feat-fail", "main")
+            .await;
         assert!(matches!(result, Err(CoreError::Setup(_))));
 
         // Documented semantics: the workspace row and worktree are still
@@ -606,7 +639,10 @@ mod tests {
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "a").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "a", "helm/a", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "claude-code", AdapterMode::Structured)
             .unwrap();
@@ -633,7 +669,10 @@ mod tests {
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "c").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "c", "helm/c", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "claude-code", AdapterMode::Structured)
             .unwrap();
@@ -674,7 +713,10 @@ mod tests {
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "b").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "b", "helm/b", "main")
+            .await
+            .unwrap();
         let wt = std::path::PathBuf::from(&w.worktree_path);
 
         // A dirty worktree (uncommitted/untracked changes) must still archive:
@@ -695,7 +737,10 @@ mod tests {
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "life").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "life", "helm/life", "main")
+            .await
+            .unwrap();
 
         let session = engine.start_session(w.id, "cat", None, None).await.unwrap();
         assert_eq!(session.agent, "cat");
@@ -738,7 +783,10 @@ mod tests {
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "bad").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "bad", "helm/bad", "main")
+            .await
+            .unwrap();
         assert!(matches!(
             engine.start_session(w.id, "nope", None, None).await,
             Err(CoreError::NotFound(_))
@@ -759,7 +807,10 @@ mod tests {
         let p2 = engine2
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w2 = engine2.create_workspace(p2.id, "structured").await.unwrap();
+        let w2 = engine2
+            .create_workspace(p2.id, "structured", "helm/structured", "main")
+            .await
+            .unwrap();
         assert!(matches!(
             engine2.start_session(w2.id, "mystery", None, None).await,
             Err(CoreError::Setup(_))
@@ -807,7 +858,10 @@ done
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "route").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "route", "helm/route", "main")
+            .await
+            .unwrap();
         let session = engine
             .start_session(w.id, "claude", None, None)
             .await
@@ -866,7 +920,10 @@ done
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "intr").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "intr", "helm/intr", "main")
+            .await
+            .unwrap();
         let session = engine
             .start_session(w.id, "sleeper", None, None)
             .await
@@ -902,7 +959,10 @@ done
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "changes").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "changes", "helm/changes", "main")
+            .await
+            .unwrap();
         let wt = std::path::PathBuf::from(&w.worktree_path);
 
         std::fs::write(wt.join("README.md"), "# test\nextra\n").unwrap();
@@ -924,7 +984,10 @@ done
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "usage").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "usage", "helm/usage", "main")
+            .await
+            .unwrap();
         let s = engine
             .create_session(w.id, "cat", AdapterMode::Pty)
             .unwrap();
@@ -982,7 +1045,10 @@ done
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "restore").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "restore", "helm/restore", "main")
+            .await
+            .unwrap();
         let wt = std::path::PathBuf::from(&w.worktree_path);
         let session = engine
             .start_session(w.id, "claude", None, None)
@@ -1017,7 +1083,10 @@ done
         let p = engine
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
-        let w = engine.create_workspace(p.id, "mx").await.unwrap();
+        let w = engine
+            .create_workspace(p.id, "mx", "helm/mx", "main")
+            .await
+            .unwrap();
 
         // cat is pty; model/effort are still recorded on the session row.
         let s = engine
