@@ -4,6 +4,7 @@ import { StatusDot } from "./ui/StatusDot";
 import { useWorkspaces } from "../stores/workspaces";
 import { sidebarState, useSessions } from "../stores/sessions";
 import { useDaemon } from "../stores/daemon";
+import { toggleMaximize } from "../lib/window";
 import type { Session, SessionState, Workspace } from "../lib/protocol";
 
 function IconButton({
@@ -141,7 +142,10 @@ export function Sidebar({
 
   return (
     <aside className="flex h-full w-[248px] shrink-0 flex-col border-r border-line-subtle bg-sidebar shadow-[inset_0_1px_0_var(--hl)]">
-      <div className="titlebar-drag h-[38px] shrink-0" />
+      <div
+        className="titlebar-drag h-[38px] shrink-0"
+        onDoubleClick={toggleMaximize}
+      />
       <div className="flex items-center justify-between px-4 pb-1 pt-1">
         <span className="text-[10.5px] font-semibold uppercase tracking-[0.09em] text-ink-4">
           Projects

@@ -12,6 +12,7 @@ import { useWorkspaces } from "./stores/workspaces";
 import { useSessions } from "./stores/sessions";
 import { useDaemon } from "./stores/daemon";
 import { daemonStatus, listSessions } from "./lib/client";
+import { toggleMaximize } from "./lib/window";
 
 type DialogState =
   { kind: "project" } | { kind: "workspace"; projectId: number } | null;
@@ -132,7 +133,10 @@ export default function App(): JSX.Element {
         }
       />
       <main className="flex min-w-0 flex-1 flex-col bg-bg">
-        <div className="titlebar-drag h-[38px] shrink-0" />
+        <div
+          className="titlebar-drag h-[38px] shrink-0"
+          onDoubleClick={toggleMaximize}
+        />
         <DaemonBanner />
         <div className="min-h-0 flex-1">{main}</div>
       </main>
