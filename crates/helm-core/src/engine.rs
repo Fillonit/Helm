@@ -124,7 +124,7 @@ impl Engine {
         adapter: AdapterMode,
     ) -> Result<Session, CoreError> {
         self.store.get_workspace(workspace_id)?;
-        // Task 3 will thread real model/effort here; None keeps agent defaults.
+        // Thin helper for tests/callers that don't set model/effort; start_session is the model/effort-aware path.
         self.store
             .create_session(workspace_id, agent, adapter, None, None)
     }

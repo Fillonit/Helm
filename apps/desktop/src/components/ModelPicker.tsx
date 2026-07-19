@@ -158,9 +158,15 @@ export function ModelPicker({
 
   useEffect(() => {
     let cancelled = false;
-    void loadAgentOptions(agent).then((opts) => {
-      if (!cancelled) setOptions(opts);
-    });
+    void loadAgentOptions(agent)
+      .then((opts) => {
+        if (!cancelled) setOptions(opts);
+      })
+      .catch(() => {
+        // loadAgentOptions rethrows to evict its cache entry; swallow here so a
+        // daemon hiccup doesn't surface as an unhandled rejection. The picker
+        // stays hidden and retries on the next mount.
+      });
     return () => {
       cancelled = true;
     };

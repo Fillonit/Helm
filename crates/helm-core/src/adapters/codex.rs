@@ -21,6 +21,9 @@ pub fn spawn(
     command: String,
     extra_args: Vec<String>,
     resume: Option<String>,
+    // Intentionally unused: codex reads the live model/effort from the store each
+    // turn via engine.get_session (authoritative), so spawn-time values would be
+    // stale. Kept in the signature for parity with the claude adapter.
     _model: Option<String>,
     _effort: Option<String>,
     on_exit: Box<dyn FnOnce(bool) + Send>,

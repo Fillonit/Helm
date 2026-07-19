@@ -48,11 +48,17 @@ function StartBlock({
   // changes, so it opens on sensible values rather than a bare "Default".
   useEffect(() => {
     let cancelled = false;
-    void loadAgentOptions(agent).then((opts) => {
-      if (cancelled) return;
-      setModel(opts.default_model);
-      setEffort(opts.default_effort);
-    });
+    void loadAgentOptions(agent)
+      .then((opts) => {
+        if (cancelled) return;
+        setModel(opts.default_model);
+        setEffort(opts.default_effort);
+      })
+      .catch(() => {
+        // loadAgentOptions rethrows to evict its cache entry; swallow here so a
+        // daemon hiccup doesn't surface as an unhandled rejection. Defaults stay
+        // unseeded and re-seed on the next mount.
+      });
     return () => {
       cancelled = true;
     };
