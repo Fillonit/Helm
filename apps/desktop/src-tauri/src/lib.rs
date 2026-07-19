@@ -61,6 +61,7 @@ async fn connect_loop(handle: tauri::AppHandle) {
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             client: RwLock::new(None),
         })

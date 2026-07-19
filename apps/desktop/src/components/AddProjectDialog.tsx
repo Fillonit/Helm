@@ -1,4 +1,6 @@
 import { useState, type FormEvent } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { FolderOpen } from "lucide-react";
 import { Button } from "./ui/Button";
 import { Spinner } from "./ui/Spinner";
 import { Dialog, TextField } from "./ui/Dialog";
@@ -22,6 +24,23 @@ export function AddProjectDialog({
     name?: string;
     baseBranch?: string;
   }>({});
+
+  // Native folder picker: fill the repo path and, if the name is still blank,
+  // seed it from the folder's basename (like Superset's import flow).
+  const browse = async (): Promise<void> => {
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      title: "Choose a git repository",
+    });
+    if (typeof picked !== "string") return;
+    setRepoPath(picked);
+    setFieldErrors((prev) => ({ ...prev, repoPath: undefined }));
+    if (name.trim() === "") {
+      const base = picked.split("/").filter(Boolean).pop() ?? "";
+      setName(base);
+    }
+  };
 
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
@@ -50,13 +69,26 @@ export function AddProjectDialog({
   return (
     <Dialog title="Add project" onClose={onClose}>
       <form onSubmit={submit} className="flex flex-col gap-3">
-        <TextField
-          label="Repository path"
-          placeholder="/Users/you/code/my-repo"
-          value={repoPath}
-          error={fieldErrors.repoPath}
-          onChange={(e) => setRepoPath(e.target.value)}
-        />
+        <div className="flex items-end gap-2">
+          <div className="min-w-0 flex-1">
+            <TextField
+              label="Repository path"
+              placeholder="/Users/you/code/my-repo"
+              value={repoPath}
+              error={fieldErrors.repoPath}
+              onChange={(e) => setRepoPath(e.target.value)}
+            />
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            className="h-8 shrink-0 border-line"
+            onClick={() => void browse()}
+          >
+            <FolderOpen size={14} strokeWidth={2} />
+            Browse…
+          </Button>
+        </div>
         <TextField
           label="Name"
           placeholder="my-repo"
