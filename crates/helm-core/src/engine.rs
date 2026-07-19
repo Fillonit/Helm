@@ -133,6 +133,10 @@ impl Engine {
         self.store.list_sessions(workspace_id)
     }
 
+    pub fn agent_options(&self, agent: &str) -> crate::config::AgentOptions {
+        self.config.agent_options(agent)
+    }
+
     /// The single write path for session events: persist, then broadcast.
     /// The lock makes persist+publish atomic so bus order always matches seq order.
     pub fn emit(&self, session_id: i64, event: SessionEvent) -> Result<EventEnvelope, CoreError> {
@@ -192,6 +196,8 @@ impl Engine {
         self: &std::sync::Arc<Self>,
         workspace_id: i64,
         agent: &str,
+        model: Option<String>,
+        effort: Option<String>,
     ) -> Result<Session, CoreError> {
         let def = self
             .config
@@ -199,9 +205,13 @@ impl Engine {
             .cloned()
             .ok_or_else(|| CoreError::NotFound(format!("agent {agent}")))?;
         let workspace = self.store.get_workspace(workspace_id)?;
-        let session = self
-            .store
-            .create_session(workspace_id, agent, def.adapter, None, None)?;
+        let session = self.store.create_session(
+            workspace_id,
+            agent,
+            def.adapter,
+            model.as_deref(),
+            effort.as_deref(),
+        )?;
 
         // Cleanup is driven by the adapter pump (not a laggable bus watcher): the
         // pump invokes this closure exactly once when the child exits. It
@@ -225,6 +235,8 @@ impl Engine {
                     def.command,
                     def.args,
                     session.resume_token.clone(),
+                    model.clone(),
+                    effort.clone(),
                     on_exit,
                 )?,
                 "codex" => crate::adapters::codex::spawn(
@@ -234,6 +246,8 @@ impl Engine {
                     def.command,
                     def.args,
                     session.resume_token.clone(),
+                    model.clone(),
+                    effort.clone(),
                     on_exit,
                 )?,
                 other => {
@@ -250,6 +264,37 @@ impl Engine {
         // wrongly freeze structured sessions as "working" with no way to type.
 
         Ok(session)
+    }
+
+    pub async fn set_session_model_effort(
+        &self,
+        session_id: i64,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<(), CoreError> {
+        self.store
+            .set_session_model_effort(session_id, model.as_deref(), effort.as_deref())?;
+        // Signal a live Claude session to restart with the new flags on its next
+        // turn. Codex reads the store per turn, so it needs no signal.
+        let session = self.store.get_session(session_id)?;
+        if session.agent == "claude" {
+            if let Some(tx) = self.runtime.sender_for(session_id) {
+                let _ = tx.send(crate::adapters::AdapterMsg::SetModelEffort {
+                    model: model.clone(),
+                    effort: effort.clone(),
+                });
+            }
+        }
+        let m = model.as_deref().unwrap_or("default");
+        let e = effort.as_deref().unwrap_or("default");
+        let _ = self.emit(
+            session_id,
+            SessionEvent::Message {
+                role: "system".into(),
+                text: format!("model → {m}, effort → {e}"),
+            },
+        );
+        Ok(())
     }
 
     pub async fn send_to_session(&self, session_id: i64, text: &str) -> Result<(), CoreError> {
@@ -577,7 +622,7 @@ mod tests {
             .unwrap();
         let w = engine.create_workspace(p.id, "life").await.unwrap();
 
-        let session = engine.start_session(w.id, "cat").await.unwrap();
+        let session = engine.start_session(w.id, "cat", None, None).await.unwrap();
         assert_eq!(session.agent, "cat");
 
         engine
@@ -620,7 +665,7 @@ mod tests {
             .unwrap();
         let w = engine.create_workspace(p.id, "bad").await.unwrap();
         assert!(matches!(
-            engine.start_session(w.id, "nope").await,
+            engine.start_session(w.id, "nope", None, None).await,
             Err(CoreError::NotFound(_))
         ));
 
@@ -641,7 +686,7 @@ mod tests {
             .unwrap();
         let w2 = engine2.create_workspace(p2.id, "structured").await.unwrap();
         assert!(matches!(
-            engine2.start_session(w2.id, "mystery").await,
+            engine2.start_session(w2.id, "mystery", None, None).await,
             Err(CoreError::Setup(_))
         ));
     }
@@ -688,7 +733,10 @@ done
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
         let w = engine.create_workspace(p.id, "route").await.unwrap();
-        let session = engine.start_session(w.id, "claude").await.unwrap();
+        let session = engine
+            .start_session(w.id, "claude", None, None)
+            .await
+            .unwrap();
 
         engine
             .send_to_session(session.id, "raw text no newline")
@@ -744,7 +792,10 @@ done
             .create_project("p", &repo.path().to_string_lossy(), "main", None)
             .unwrap();
         let w = engine.create_workspace(p.id, "intr").await.unwrap();
-        let session = engine.start_session(w.id, "sleeper").await.unwrap();
+        let session = engine
+            .start_session(w.id, "sleeper", None, None)
+            .await
+            .unwrap();
 
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         engine.interrupt_session(session.id).await.unwrap();
@@ -858,7 +909,10 @@ done
             .unwrap();
         let w = engine.create_workspace(p.id, "restore").await.unwrap();
         let wt = std::path::PathBuf::from(&w.worktree_path);
-        let session = engine.start_session(w.id, "claude").await.unwrap();
+        let session = engine
+            .start_session(w.id, "claude", None, None)
+            .await
+            .unwrap();
 
         std::fs::write(wt.join("work.txt"), "good state\n").unwrap();
         engine.send_to_session(session.id, "turn1").await.unwrap(); // checkpoint captures good state
@@ -879,5 +933,31 @@ done
             std::fs::read_to_string(wt.join("work.txt")).unwrap(),
             "good state\n"
         );
+    }
+
+    #[tokio::test]
+    async fn start_session_persists_model_effort_and_set_updates() {
+        let repo = temp_repo();
+        let (_dir, engine) = temp_engine_with(cat_config());
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine.create_workspace(p.id, "mx").await.unwrap();
+
+        // cat is pty; model/effort are still recorded on the session row.
+        let s = engine
+            .start_session(w.id, "cat", Some("m1".into()), Some("high".into()))
+            .await
+            .unwrap();
+        assert_eq!(s.model.as_deref(), Some("m1"));
+        assert_eq!(s.effort.as_deref(), Some("high"));
+
+        engine
+            .set_session_model_effort(s.id, Some("m2".into()), Some("low".into()))
+            .await
+            .unwrap();
+        let got = engine.list_sessions(w.id).unwrap().remove(0);
+        assert_eq!(got.model.as_deref(), Some("m2"));
+        assert_eq!(got.effort.as_deref(), Some("low"));
     }
 }

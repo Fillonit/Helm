@@ -10,6 +10,10 @@ use tokio::sync::mpsc;
 
 /// Spawn a long-lived bidirectional Claude Code process in structured mode.
 /// One process serves the whole session; each Write is one user turn.
+// The adapter spawn contract threads the full session context (engine, ids,
+// command, resume token, model/effort, exit hook) as positional args; grouping
+// them into a struct would only add indirection for a single call site.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn(
     engine: Arc<Engine>,
     session_id: i64,
@@ -17,6 +21,8 @@ pub fn spawn(
     command: String,
     extra_args: Vec<String>,
     resume: Option<String>,
+    _model: Option<String>,
+    _effort: Option<String>,
     on_exit: Box<dyn FnOnce(bool) + Send>,
 ) -> Result<mpsc::UnboundedSender<AdapterMsg>, CoreError> {
     let mut cmd = tokio::process::Command::new(&command);
@@ -84,6 +90,7 @@ pub fn spawn(
                         let _ = child.start_kill();
                         // keep looping: drain stdout until EOF, then reap below
                     }
+                    Some(AdapterMsg::SetModelEffort { .. }) => {}
                     None => {
                         // All senders dropped: kill once, then stop polling recv.
                         channel_open = false;
@@ -215,6 +222,8 @@ done
             script.to_string_lossy().to_string(),
             vec![],
             Some("resume-me".into()),
+            None,
+            None,
             Box::new(move |ok| {
                 let _ = done_tx.send(ok);
             }),
@@ -304,6 +313,8 @@ done
             std::path::PathBuf::from(&w.worktree_path),
             script.to_string_lossy().to_string(),
             vec![],
+            None,
+            None,
             None,
             Box::new(move |ok| {
                 let _ = done_tx.send(ok);

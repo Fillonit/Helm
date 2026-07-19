@@ -103,6 +103,7 @@ pub fn spawn(
                 AdapterMsg::Kill => {
                     let _ = killer.kill();
                 }
+                AdapterMsg::SetModelEffort { .. } => {}
             }
         }
         // channel closed: keep master alive until here; dropping writer closes our side

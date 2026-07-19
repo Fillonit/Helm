@@ -304,7 +304,12 @@ async fn dispatch(engine: &Arc<Engine>, req: &RpcRequest) -> Result<Value, RpcEr
         }
         "session.start" => {
             let session = engine
-                .start_session(field_i64(p, "workspace_id")?, field_str(p, "agent")?)
+                .start_session(
+                    field_i64(p, "workspace_id")?,
+                    field_str(p, "agent")?,
+                    None,
+                    None,
+                )
                 .await
                 .map_err(engine_err)?;
             Ok(serde_json::to_value(session).unwrap())

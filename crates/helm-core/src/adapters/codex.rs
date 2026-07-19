@@ -10,6 +10,10 @@ use tokio::sync::mpsc;
 
 /// Turn-based Codex adapter: one `codex exec --json` child per user turn,
 /// continued across turns with `codex exec resume <thread_id> --json`.
+// The adapter spawn contract threads the full session context (engine, ids,
+// command, resume token, model/effort, exit hook) as positional args; grouping
+// them into a struct would only add indirection for a single call site.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn(
     engine: Arc<Engine>,
     session_id: i64,
@@ -17,6 +21,8 @@ pub fn spawn(
     command: String,
     extra_args: Vec<String>,
     resume: Option<String>,
+    _model: Option<String>,
+    _effort: Option<String>,
     on_exit: Box<dyn FnOnce(bool) + Send>,
 ) -> Result<mpsc::UnboundedSender<AdapterMsg>, CoreError> {
     engine.emit(
@@ -37,6 +43,7 @@ pub fn spawn(
             let text = match msg {
                 AdapterMsg::Write(text) => text,
                 AdapterMsg::Interrupt => continue, // nothing running while idle
+                AdapterMsg::SetModelEffort { .. } => continue, // read from store per turn
                 AdapterMsg::Kill => break 'session,
             };
 
@@ -104,6 +111,7 @@ pub fn spawn(
                                 text: "turn in progress; wait for it to finish".into(),
                             });
                         }
+                        Some(AdapterMsg::SetModelEffort { .. }) => {}
                     },
                     line = lines.next_line() => match line {
                         Ok(Some(l)) => {
@@ -274,6 +282,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             script.to_string_lossy().to_string(),
             vec![],
             None,
+            None,
+            None,
             Box::new(move |ok| {
                 let _ = done_tx.send(ok);
             }),
@@ -380,6 +390,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             script.to_string_lossy().to_string(),
             vec![],
             None,
+            None,
+            None,
             Box::new(move |ok| {
                 let _ = done_tx.send(ok);
             }),
@@ -443,6 +455,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             std::path::PathBuf::from(&w.worktree_path),
             script.to_string_lossy().to_string(),
             vec![],
+            None,
+            None,
             None,
             Box::new(move |ok| {
                 let _ = done_tx.send(ok);

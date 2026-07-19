@@ -13,4 +13,10 @@ pub enum AdapterMsg {
     Interrupt,
     /// Hard-kill the child process.
     Kill,
+    /// Change the model/effort a live structured session uses on its next turn.
+    /// `None` means "fall back to the agent default".
+    SetModelEffort {
+        model: Option<String>,
+        effort: Option<String>,
+    },
 }

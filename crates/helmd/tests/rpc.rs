@@ -643,7 +643,10 @@ async fn checkpoint_restore_over_socket() {
         .unwrap();
     let w = engine.create_workspace(p.id, "cr").await.unwrap();
     let wt = std::path::PathBuf::from(&w.worktree_path);
-    let session = engine.start_session(w.id, "claude").await.unwrap();
+    let session = engine
+        .start_session(w.id, "claude", None, None)
+        .await
+        .unwrap();
 
     std::fs::write(wt.join("f.txt"), "keep me\n").unwrap();
     engine.send_to_session(session.id, "turn").await.unwrap();
