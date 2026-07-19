@@ -106,7 +106,7 @@ export function Transcript({
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="h-full overflow-y-auto px-4 py-4"
+        className="h-full overflow-y-auto bg-canvas px-4 py-4"
       >
         <div className="mx-auto flex max-w-[700px] flex-col gap-5">
           {items.map((item, index) => {

@@ -281,33 +281,37 @@ export function WorkspaceView({
         />
       ) : null}
 
-      {active && state ? (
-        active.adapter === "pty" ? (
-          <TerminalPane
-            key={active.id}
-            sessionId={active.id}
-            events={buffer?.events ?? []}
-          />
+      {/*
+        Opaque, isolated content region keyed by the active session. WKWebView
+        keeps a promoted backing layer for the transcript's scrolling/animated
+        content; without an opaque ground of its own the previous tab's pixels
+        ghost through on switch (view appears to "split"). `key` tears the whole
+        subtree down per session so no stale layer survives, `bg-canvas` gives
+        each mount an opaque ground, and `isolate` keeps its compositing local.
+      */}
+      <div
+        key={active?.id ?? "empty"}
+        className="relative flex min-h-0 flex-1 flex-col bg-canvas [isolation:isolate]"
+      >
+        {active && state ? (
+          active.adapter === "pty" ? (
+            <TerminalPane sessionId={active.id} events={buffer?.events ?? []} />
+          ) : (
+            <>
+              <Transcript events={buffer?.events ?? []} state={state} />
+              <Composer
+                agent={active.agent}
+                state={state}
+                daemonDown={daemonDown}
+                onSend={(text) => sendToSession(active.id, text)}
+                onInterrupt={() => void interruptSession(active.id)}
+              />
+            </>
+          )
         ) : (
-          <>
-            <Transcript
-              key={active.id}
-              events={buffer?.events ?? []}
-              state={state}
-            />
-            <Composer
-              key={active.id}
-              agent={active.agent}
-              state={state}
-              daemonDown={daemonDown}
-              onSend={(text) => sendToSession(active.id, text)}
-              onInterrupt={() => void interruptSession(active.id)}
-            />
-          </>
-        )
-      ) : (
-        <StartBlock onStart={startAgent} />
-      )}
+          <StartBlock onStart={startAgent} />
+        )}
+      </div>
 
       {confirmingArchive ? (
         <Dialog
