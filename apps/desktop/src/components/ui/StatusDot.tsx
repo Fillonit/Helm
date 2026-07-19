@@ -32,6 +32,14 @@ export function StatusDot({
 }): JSX.Element {
   const color = COLOR[state] ?? "var(--status-idle)";
   const label = LABEL[state] ?? state;
+  // Live states get a soft glow so attention reads at a glance; idle/terminal
+  // states stay flat.
+  const glow =
+    state === "running" ||
+    state === "waiting_for_input" ||
+    state === "needs_review"
+      ? `0 0 8px ${color}`
+      : undefined;
   return (
     <span
       className="inline-flex items-center gap-1.5"
@@ -42,6 +50,7 @@ export function StatusDot({
         className="size-2 rounded-full shrink-0"
         style={{
           background: color,
+          boxShadow: glow,
           animation:
             state === "running"
               ? "pulse-dot 2s ease-in-out infinite"

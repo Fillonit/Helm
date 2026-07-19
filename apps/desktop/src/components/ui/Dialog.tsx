@@ -67,7 +67,7 @@ export function Dialog({
 
   return (
     <div
-      className="scrim-in fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+      className="scrim-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px]"
       onMouseDown={onClose}
     >
       <div
@@ -75,10 +75,10 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="dialog-in w-[380px] max-w-[calc(100vw-32px)] rounded-[10px] border border-line bg-raised p-5 shadow-[0_8px_24px_rgb(0_0_0/0.5)]"
+        className="dialog-in w-[380px] max-w-[calc(100vw-32px)] rounded-[var(--r-lg)] border border-line bg-card p-5 shadow-[var(--shadow-pop),inset_0_1px_0_var(--hl)]"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <h2 id={titleId} className="mb-4 text-[15px] font-medium text-ink">
+        <h2 id={titleId} className="mb-4 text-[15px] font-semibold text-ink">
           {title}
         </h2>
         {children}
@@ -107,7 +107,7 @@ export function TextField({
       </label>
       <input
         id={id}
-        className={`h-8 select-text rounded-md border bg-surface px-2.5 text-[13px] text-ink placeholder:text-ink-3 ${
+        className={`h-8 select-text rounded-[var(--r)] border bg-panel px-2.5 text-[13px] text-ink shadow-[inset_0_1px_0_var(--hl)] transition-colors placeholder:text-ink-3 focus:border-accent ${
           error ? "border-[var(--status-error)]" : "border-line"
         } ${className}`}
         aria-invalid={error ? true : undefined}
