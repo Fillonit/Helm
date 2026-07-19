@@ -1,5 +1,5 @@
 import { MoreHorizontal, Pencil, Plus, Settings, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useEffect, useRef, useState, type ReactNode } from "react";
 import { StatusDot } from "./ui/StatusDot";
 import { useWorkspaces } from "../stores/workspaces";
 import { sidebarState, useSessions } from "../stores/sessions";
@@ -12,17 +12,17 @@ import type {
   Workspace,
 } from "../lib/protocol";
 
-function IconButton({
-  label,
-  onClick,
-  children,
-}: {
-  label: string;
-  onClick: () => void;
-  children: ReactNode;
-}): JSX.Element {
+const IconButton = forwardRef<
+  HTMLButtonElement,
+  {
+    label: string;
+    onClick: () => void;
+    children: ReactNode;
+  }
+>(function IconButton({ label, onClick, children }, ref): JSX.Element {
   return (
     <button
+      ref={ref}
       type="button"
       aria-label={label}
       onClick={onClick}
@@ -31,7 +31,7 @@ function IconButton({
       {children}
     </button>
   );
-}
+});
 
 function workspaceSessionState(
   sessions: Record<number, Session>,
@@ -120,7 +120,12 @@ function ProjectMenu({
   onDelete: () => void;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
+  // Fixed-position anchor for the menu, computed from the trigger's rect on open
+  // so the popover escapes the sidebar's `overflow-y-auto` scroll container
+  // (an absolute menu is clipped for projects near the list bottom).
+  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -140,6 +145,14 @@ function ProjectMenu({
     };
   }, [open]);
 
+  const toggle = (): void => {
+    if (!open && triggerRef.current) {
+      const rect = triggerRef.current.getBoundingClientRect();
+      setPos({ top: rect.bottom + 4, right: window.innerWidth - rect.right });
+    }
+    setOpen((o) => !o);
+  };
+
   const choose = (fn: () => void): void => {
     setOpen(false);
     fn();
@@ -147,13 +160,14 @@ function ProjectMenu({
 
   return (
     <div ref={rootRef} className="relative">
-      <IconButton label={`${name} options`} onClick={() => setOpen((o) => !o)}>
+      <IconButton ref={triggerRef} label={`${name} options`} onClick={toggle}>
         <MoreHorizontal size={13} strokeWidth={2} />
       </IconButton>
-      {open ? (
+      {open && pos ? (
         <div
           role="menu"
-          className="popover-in absolute right-0 top-7 z-20 w-40 rounded-[var(--r-lg)] border border-line bg-card p-1 shadow-[var(--shadow-pop)]"
+          style={{ top: pos.top, right: pos.right }}
+          className="popover-in fixed z-50 w-40 rounded-[var(--r-lg)] border border-line bg-card p-1 shadow-[var(--shadow-pop)]"
         >
           <button
             type="button"

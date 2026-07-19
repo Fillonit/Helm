@@ -282,6 +282,13 @@ export function WorkspaceView({
           onClose={(id) => {
             void deleteSession(id);
             useSessions.getState().removeSession(id);
+            // Reconcile the active tab synchronously so closing the ACTIVE tab
+            // picks a new one in the same tick — waiting for the post-paint
+            // reconcileActive effect would flash the StartBlock for one frame.
+            const remaining = wsSessions
+              .map((s) => s.id)
+              .filter((sid) => sid !== id);
+            useSessions.getState().reconcileActive(workspace.id, remaining);
           }}
         />
       ) : null}

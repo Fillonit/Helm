@@ -96,7 +96,13 @@ impl WorktreeManager {
         // delete the leftover directory if it's still on disk. The fs delete is
         // guarded to our own worktree root so a bad path can't escape it.
         let _ = git::run(repo_path, &["worktree", "prune"]).await;
-        if worktree_path.starts_with(&self.root) && worktree_path.exists() {
+        // Guard the fs delete to our own worktree root. `starts_with` is lexical,
+        // so a `..` component could still escape root — reject any such path
+        // outright rather than risk deleting outside the root.
+        let has_parent_ref = worktree_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+        if !has_parent_ref && worktree_path.starts_with(&self.root) && worktree_path.exists() {
             std::fs::remove_dir_all(worktree_path)
                 .map_err(|e| CoreError::Git(format!("cannot remove worktree dir: {e}")))?;
         }
@@ -113,16 +119,27 @@ impl WorktreeManager {
         base_branch: &str,
         path: &str,
     ) -> Result<String, CoreError> {
-        let tracked = git::run(
+        let diff = git::run(
             worktree_path,
             &["diff", "--no-color", base_branch, "--", path],
         )
         .await?;
-        if !tracked.trim().is_empty() {
-            return Ok(tracked);
+        if !diff.trim().is_empty() {
+            return Ok(diff);
         }
-        // No diff vs base → likely an untracked new file. Render its contents as
-        // additions; bail quietly for binary/unreadable files.
+        // Empty diff vs base. Distinguish a tracked file that currently equals
+        // base (e.g. committed then reverted) from a genuinely untracked new
+        // file — only the latter should be synthesized as all-additions.
+        // `ls-files --error-unmatch` exits non-zero (→ Err) when the path isn't
+        // tracked; Ok means git knows the path, so the empty diff is real.
+        if git::run(worktree_path, &["ls-files", "--error-unmatch", "--", path])
+            .await
+            .is_ok()
+        {
+            return Ok(diff);
+        }
+        // Untracked new file: render its contents as additions; bail quietly for
+        // binary/unreadable files.
         let Ok(content) = std::fs::read_to_string(worktree_path.join(path)) else {
             return Ok(String::new());
         };
@@ -433,6 +450,49 @@ mod tests {
             ),
             ("untracked", 1, 0)
         );
+    }
+
+    #[tokio::test]
+    async fn file_diff_tracked_reverted_to_base_returns_empty() {
+        // A tracked file that appears changed but whose working-tree contents
+        // currently equal base (committed a change, then reverted it) yields an
+        // empty `git diff` — it must NOT be synthesized as an all-additions file.
+        let repo = temp_repo();
+        let root = tempfile::tempdir().unwrap();
+        let (mgr, wt) = make_worktree(&repo, &root).await;
+
+        // Modify + commit README, then revert + commit so HEAD == base for it.
+        std::fs::write(wt.join("README.md"), "# test\nchanged\n").unwrap();
+        crate::git::run(&wt, &["commit", "-am", "change readme"])
+            .await
+            .unwrap();
+        std::fs::write(wt.join("README.md"), "# test\n").unwrap();
+        crate::git::run(&wt, &["commit", "-am", "revert readme"])
+            .await
+            .unwrap();
+
+        let diff = mgr.file_diff(&wt, "main", "README.md").await.unwrap();
+        assert!(
+            diff.is_empty(),
+            "tracked file equal to base must not synthesize a diff, got: {diff:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn file_diff_untracked_synthesizes_additions() {
+        let repo = temp_repo();
+        let root = tempfile::tempdir().unwrap();
+        let (mgr, wt) = make_worktree(&repo, &root).await;
+
+        std::fs::write(wt.join("fresh.txt"), "one\ntwo\n").unwrap();
+        let diff = mgr.file_diff(&wt, "main", "fresh.txt").await.unwrap();
+
+        assert!(
+            diff.contains("new file"),
+            "expected synthetic diff: {diff:?}"
+        );
+        assert!(diff.contains("+one"));
+        assert!(diff.contains("+two"));
     }
 
     #[tokio::test]
