@@ -117,6 +117,18 @@ impl Engine {
             .await
     }
 
+    /// Unified diff for one changed file in a workspace (base → working tree).
+    pub async fn file_diff(&self, workspace_id: i64, path: &str) -> Result<String, CoreError> {
+        let workspace = self.store.get_workspace(workspace_id)?;
+        self.worktrees
+            .file_diff(
+                Path::new(&workspace.worktree_path),
+                &workspace.base_branch,
+                path,
+            )
+            .await
+    }
+
     pub fn create_session(
         &self,
         workspace_id: i64,

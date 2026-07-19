@@ -77,6 +77,39 @@ impl WorktreeManager {
         Ok(())
     }
 
+    /// Unified diff for a single file: base branch → working tree (so it covers
+    /// both committed and uncommitted changes, matching the changed-files list).
+    /// Untracked files aren't known to git at `base`, so synthesize an
+    /// all-additions diff from the file's current contents.
+    pub async fn file_diff(
+        &self,
+        worktree_path: &Path,
+        base_branch: &str,
+        path: &str,
+    ) -> Result<String, CoreError> {
+        let tracked = git::run(
+            worktree_path,
+            &["diff", "--no-color", base_branch, "--", path],
+        )
+        .await?;
+        if !tracked.trim().is_empty() {
+            return Ok(tracked);
+        }
+        // No diff vs base → likely an untracked new file. Render its contents as
+        // additions; bail quietly for binary/unreadable files.
+        let Ok(content) = std::fs::read_to_string(worktree_path.join(path)) else {
+            return Ok(String::new());
+        };
+        let n = content.lines().count();
+        let mut out = format!("diff --git a/{path} b/{path}\nnew file\n@@ -0,0 +1,{n} @@\n");
+        for line in content.lines() {
+            out.push('+');
+            out.push_str(line);
+            out.push('\n');
+        }
+        Ok(out)
+    }
+
     /// Per-file changes for the review panel: the union of committed
     /// (`base...HEAD`), uncommitted (vs `HEAD`), and untracked files, merged per
     /// path with additions/deletions summed and ordered by path.

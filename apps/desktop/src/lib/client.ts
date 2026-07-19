@@ -58,6 +58,14 @@ export function workspaceChangedFiles(id: number): Promise<FileChange[]> {
   }) as Promise<FileChange[]>;
 }
 
+/** Unified diff text for one changed file (base branch → working tree). */
+export function fileDiff(workspaceId: number, path: string): Promise<string> {
+  return invoke("rpc", {
+    method: "workspace.file_diff",
+    params: { workspace_id: workspaceId, path },
+  }) as Promise<string>;
+}
+
 export function listSessions(workspaceId: number): Promise<Session[]> {
   return invoke("rpc", {
     method: "session.list",
