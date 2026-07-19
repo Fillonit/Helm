@@ -32,6 +32,15 @@ export interface Session {
   adapter: "structured" | "pty";
   state: SessionState;
   resume_token: string | null;
+  model: string | null;
+  effort: string | null;
+}
+
+export interface AgentOptions {
+  models: string[];
+  efforts: string[];
+  default_model: string | null;
+  default_effort: string | null;
 }
 
 export type SessionEvent =

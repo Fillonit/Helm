@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  AgentOptions,
   CreateProjectInput,
   EventEnvelope,
   FileChange,
@@ -64,14 +65,54 @@ export function listSessions(workspaceId: number): Promise<Session[]> {
   }) as Promise<Session[]>;
 }
 
+/** List the models/efforts an agent supports, plus its defaults. */
+export function agentOptions(agent: string): Promise<AgentOptions> {
+  return invoke("rpc", {
+    method: "agent.options",
+    params: { agent },
+  }) as Promise<AgentOptions>;
+}
+
+/**
+ * Start a session. `model`/`effort` are only appended to the params when the
+ * caller passes them (`!== undefined`): omitting them lets the daemon apply the
+ * agent's defaults, while an explicit `null` (the "Default" picker choice) is
+ * forwarded as JSON null, which the daemon's `optional_field_str` reads as None.
+ */
 export function startSession(
   workspaceId: number,
   agent: string,
+  model?: string | null,
+  effort?: string | null,
 ): Promise<Session> {
+  const params: {
+    workspace_id: number;
+    agent: string;
+    model?: string | null;
+    effort?: string | null;
+  } = { workspace_id: workspaceId, agent };
+  if (model !== undefined) params.model = model;
+  if (effort !== undefined) params.effort = effort;
   return invoke("rpc", {
     method: "session.start",
-    params: { workspace_id: workspaceId, agent },
+    params,
   }) as Promise<Session>;
+}
+
+/**
+ * Switch a running session's model/effort. `null` selects the agent default.
+ * The daemon applies the change on the next turn and confirms via a switch-note
+ * event; callers optimistically update the store in the meantime.
+ */
+export function setSessionModel(
+  sessionId: number,
+  model: string | null,
+  effort: string | null,
+): Promise<void> {
+  return invoke("rpc", {
+    method: "session.set_model",
+    params: { session_id: sessionId, model, effort },
+  }) as Promise<void>;
 }
 
 /**

@@ -7,10 +7,16 @@ import { SessionTabs } from "./SessionTabs";
 import { Transcript } from "./Transcript";
 import { Composer } from "./Composer";
 import { TerminalPane } from "./TerminalPane";
+import { ModelPicker, loadAgentOptions } from "./ModelPicker";
 import { unreadTabs, useSessions } from "../stores/sessions";
 import { useWorkspaces } from "../stores/workspaces";
 import { useDaemon } from "../stores/daemon";
-import { interruptSession, sendToSession, startSession } from "../lib/client";
+import {
+  interruptSession,
+  sendToSession,
+  setSessionModel,
+  startSession,
+} from "../lib/client";
 import type { Session, Workspace } from "../lib/protocol";
 
 const AGENTS = ["claude", "codex"] as const;
@@ -27,15 +33,35 @@ function workspaceSessions(
 function StartBlock({
   onStart,
 }: {
-  onStart: (agent: string) => Promise<void>;
+  onStart: (
+    agent: string,
+    model: string | null,
+    effort: string | null,
+  ) => Promise<void>;
 }): JSX.Element {
   const [agent, setAgent] = useState<string>(AGENTS[0]);
+  const [model, setModel] = useState<string | null>(null);
+  const [effort, setEffort] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+
+  // Seed the picker from the selected agent's defaults whenever the agent
+  // changes, so it opens on sensible values rather than a bare "Default".
+  useEffect(() => {
+    let cancelled = false;
+    void loadAgentOptions(agent).then((opts) => {
+      if (cancelled) return;
+      setModel(opts.default_model);
+      setEffort(opts.default_effort);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [agent]);
 
   const start = async (): Promise<void> => {
     setStarting(true);
     try {
-      await onStart(agent);
+      await onStart(agent, model, effort);
     } finally {
       setStarting(false);
     }
@@ -73,6 +99,16 @@ function StartBlock({
           })}
         </div>
       </div>
+      <ModelPicker
+        agent={agent}
+        model={model}
+        effort={effort}
+        onChange={(nextModel, nextEffort) => {
+          setModel(nextModel);
+          setEffort(nextEffort);
+        }}
+        disabled={starting}
+      />
       <Button
         variant="primary"
         onClick={() => void start()}
@@ -136,8 +172,12 @@ export function WorkspaceView({
     );
   }, [wsSessions, activeId, buffers, lastSeen]);
 
-  const startAgent = async (agent: string): Promise<void> => {
-    const session = await startSession(workspace.id, agent);
+  const startAgent = async (
+    agent: string,
+    model?: string | null,
+    effort?: string | null,
+  ): Promise<void> => {
+    const session = await startSession(workspace.id, agent, model, effort);
     const store = useSessions.getState();
     store.setSessions([session]);
     store.activateSession(workspace.id, session.id);
@@ -164,6 +204,19 @@ export function WorkspaceView({
           </span>
         </div>
         {state ? <StatusDot state={state} withLabel /> : null}
+        {active && active.adapter !== "pty" ? (
+          <ModelPicker
+            agent={active.agent}
+            model={active.model}
+            effort={active.effort}
+            onChange={(model, effort) => {
+              void setSessionModel(active.id, model, effort);
+              useSessions
+                .getState()
+                .setSessions([{ ...active, model, effort }]);
+            }}
+          />
+        ) : null}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <button
             type="button"
