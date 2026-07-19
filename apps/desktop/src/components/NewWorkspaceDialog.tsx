@@ -10,9 +10,9 @@ import { projectBranches, sendToSession, startSession } from "../lib/client";
 const AGENTS = ["claude", "codex"] as const;
 
 /**
- * Filesystem-safe slug for a branch segment: lowercase alphanumerics with other
- * runs collapsed to single dashes and trimmed. Mirrors the daemon's `slugify`
- * so the prefilled branch matches what the worktree dir would use.
+ * Slug for the auto-suggested branch segment: lowercase alphanumerics with other
+ * runs collapsed to single dashes and trimmed. Only used to prefill the (fully
+ * editable) branch field from the workspace name — git validates the final value.
  */
 function slugify(name: string): string {
   const slug = name
@@ -123,24 +123,38 @@ export function NewWorkspaceDialog({
     setBranchError(undefined);
     setError(null);
     setSubmitting(true);
+
+    // Create the workspace first. On failure the workspace does NOT exist, so
+    // keeping the dialog open for a retry is safe.
+    let workspace;
     try {
-      const workspace = await addWorkspace(projectId, {
+      workspace = await addWorkspace(projectId, {
         name: name.trim() || undefined,
         branch: trimmedBranch,
         base_branch: baseBranch,
       });
-      const trimmedPrompt = prompt.trim();
-      if (trimmedPrompt !== "") {
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setSubmitting(false);
+      return;
+    }
+
+    // The workspace (worktree + branch) now exists and is selected, so the
+    // dialog's job is done — close it. Starting the agent with the prompt is
+    // best-effort: if it fails the user just starts it from the workspace view,
+    // and re-submitting here (which would recreate the branch) is prevented.
+    onClose();
+    const trimmedPrompt = prompt.trim();
+    if (trimmedPrompt !== "") {
+      try {
         const session = await startSession(workspace.id, agent, model, effort);
         const store = useSessions.getState();
         store.setSessions([session]);
         store.activateSession(workspace.id, session.id);
         await sendToSession(session.id, trimmedPrompt);
+      } catch {
+        // Workspace exists; the user can start the agent from its start block.
       }
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setSubmitting(false);
     }
   };
 
