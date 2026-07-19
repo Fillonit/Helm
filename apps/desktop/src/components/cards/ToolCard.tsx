@@ -42,7 +42,7 @@ export function ToolCard({ item }: { item: ToolItem }): JSX.Element {
   const [open, setOpen] = useState(false);
 
   return (
-    <div className="overflow-hidden rounded-[10px] border border-line bg-surface">
+    <div className="overflow-hidden rounded-[var(--r-lg)] border border-line bg-card shadow-[var(--shadow-card),inset_0_1px_0_var(--hl)]">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -62,7 +62,7 @@ export function ToolCard({ item }: { item: ToolItem }): JSX.Element {
           className="shrink-0 text-ink-3"
           aria-hidden
         />
-        <span className="shrink-0 font-mono text-[12px] font-medium text-ink">
+        <span className="shrink-0 font-mono text-[12px] font-semibold text-accent-hover">
           {item.name}
         </span>
         {!open ? (

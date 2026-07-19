@@ -108,7 +108,7 @@ export function Transcript({
         onScroll={onScroll}
         className="h-full overflow-y-auto px-4 py-4"
       >
-        <div className="mx-auto flex max-w-[760px] flex-col gap-3">
+        <div className="mx-auto flex max-w-[700px] flex-col gap-5">
           {items.map((item, index) => {
             const delay =
               index >= newFrom && index - newFrom < STAGGER_CAP
@@ -125,7 +125,7 @@ export function Transcript({
             );
           })}
           {state === "running" ? (
-            <div className="flex items-center gap-2 py-1 text-[12px] text-ink-3">
+            <div className="flex items-center gap-2 pl-[39px] text-[12px] text-ink-3">
               <StatusDot state="running" decorative />
               <span>Working…</span>
             </div>

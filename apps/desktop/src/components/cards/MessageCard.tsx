@@ -1,32 +1,57 @@
+import { RefreshCw, Sparkles, User } from "lucide-react";
 import type { MessageItem } from "./toolPairing";
 
 /**
- * Renders one `message` transcript event. Assistant prose gets a hairline left
- * rule (no bubble); user messages are a right-aligned raised card; system lines
- * are a centered faint caption.
+ * Renders one `message` transcript event. User and assistant messages share an
+ * avatar + role-label + prose layout; system lines (e.g. a model/effort switch)
+ * render as a compact accent chip rather than loose italic text.
  */
 export function MessageCard({ item }: { item: MessageItem }): JSX.Element {
-  if (item.role === "user") {
+  if (item.role === "system") {
     return (
-      <div className="flex justify-end">
-        <div className="max-w-[85%] select-text whitespace-pre-wrap rounded-[10px] bg-raised px-3 py-2 text-[13px] text-ink">
+      <div className="flex pl-[39px]">
+        <span className="chip chip-accent select-text">
+          <RefreshCw
+            size={12}
+            strokeWidth={2}
+            className="shrink-0 text-accent"
+            aria-hidden
+          />
           {item.text}
-        </div>
+        </span>
       </div>
     );
   }
 
-  if (item.role === "system") {
-    return (
-      <p className="select-text text-center text-[11px] italic text-ink-3">
-        {item.text}
-      </p>
-    );
-  }
-
+  const isUser = item.role === "user";
   return (
-    <div className="select-text whitespace-pre-wrap border-l-2 border-line-subtle pl-3 text-[13px] leading-relaxed text-ink">
-      {item.text}
+    <div className="flex gap-3">
+      <span
+        aria-hidden
+        className={`mt-0.5 grid size-[26px] shrink-0 place-items-center rounded-[7px] ${
+          isUser
+            ? "border border-line bg-card-2 text-ink-2"
+            : "border border-[color-mix(in_srgb,var(--accent)_25%,transparent)] bg-accent-dim text-accent-hover shadow-[inset_0_1px_0_var(--hl)]"
+        }`}
+      >
+        {isUser ? (
+          <User size={13} strokeWidth={2} />
+        ) : (
+          <Sparkles size={13} strokeWidth={2} />
+        )}
+      </span>
+      <div className="min-w-0 pt-px">
+        <div
+          className={`mb-1 text-[11px] font-semibold tracking-[0.02em] ${
+            isUser ? "text-ink-3" : "text-accent"
+          }`}
+        >
+          {isUser ? "You" : "Assistant"}
+        </div>
+        <div className="select-text whitespace-pre-wrap text-[14px] leading-relaxed text-ink">
+          {item.text}
+        </div>
+      </div>
     </div>
   );
 }
