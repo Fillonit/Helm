@@ -21,6 +21,11 @@ cd apps/desktop && pnpm install && pnpm tauri dev
 Requires the workspace's Rust toolchain. `helmd` is auto-spawned from your `PATH`
 (or `$HELMD_BIN`), so the daemon comes up with the app.
 
+Pick each agent's model and reasoning effort from the chat — change it anytime;
+Codex applies it on the next turn, Claude restarts with `--resume` so context is
+preserved. Defaults are curated per agent and overridable in `~/.helm/config.toml`
+(`models`, `efforts`, `default_model`, `default_effort` on an `[[agents]]` entry).
+
 ![Helm desktop app — a Claude session transcript with tool cards and a cost tick, a terminal tab, and the changes panel](docs/assets/helm-v0.1.png)
 
 ## Architecture
