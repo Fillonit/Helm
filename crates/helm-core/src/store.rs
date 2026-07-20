@@ -339,17 +339,40 @@ impl Store {
         Ok(())
     }
 
-    /// Mark every non-terminal session as interrupted. Called at daemon start:
-    /// such sessions have no live adapter after a restart, so they are orphans.
-    /// Returns the number of rows reconciled.
-    pub fn interrupt_orphaned_sessions(&self) -> Result<usize, CoreError> {
+    /// Each session's most recent `status` event state, session id ascending.
+    /// The UI derives a session's displayed state from the latest status event
+    /// in its buffer (not the row), so this is what the daemon reconciles at
+    /// startup: any session whose latest status is non-terminal is an orphan
+    /// with no live adapter after a restart. Returns only sessions that have at
+    /// least one status event.
+    pub fn latest_status_by_session(&self) -> Result<Vec<(i64, SessionState)>, CoreError> {
         let conn = self.conn.lock().unwrap();
-        let n = conn.execute(
-            "UPDATE sessions SET state = 'interrupted' \
-             WHERE state NOT IN ('done', 'errored', 'interrupted')",
-            [],
+        // Join each session's highest-seq status event back to its payload. The
+        // LIKE filter scopes MAX(seq) to status events, so a later non-status
+        // event (e.g. a message) never hides the true latest status.
+        let mut stmt = conn.prepare(
+            "SELECT e.session_id, e.payload FROM events e \
+             JOIN ( \
+               SELECT session_id, MAX(seq) AS mseq FROM events \
+               WHERE payload LIKE '%\"type\":\"status\"%' \
+               GROUP BY session_id \
+             ) m ON e.session_id = m.session_id AND e.seq = m.mseq \
+             ORDER BY e.session_id",
         )?;
-        Ok(n)
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (sid, payload) in rows {
+            if let Ok(SessionEvent::Status { state }) =
+                serde_json::from_str::<SessionEvent>(&payload)
+            {
+                out.push((sid, state));
+            }
+        }
+        Ok(out)
     }
 
     /// Mark a workspace's non-terminal sessions interrupted (used on archive,
@@ -618,45 +641,57 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_orphaned_sessions_reconciles_only_non_terminal() {
+    fn latest_status_by_session_reports_most_recent_status_per_session() {
         let (_dir, store) = temp_store();
         let pid = seeded(&store);
         let w = store
             .create_workspace(pid, "a", "helm/a", "/wt/a", "main")
             .unwrap();
-        // Non-terminal orphans (Starting on create, plus a Running one).
-        let starting = store
+        let live = store
             .create_session(w.id, "claude", AdapterMode::Structured, None, None)
             .unwrap();
-        let running = store
+        let ended = store
             .create_session(w.id, "codex", AdapterMode::Structured, None, None)
             .unwrap();
-        store
-            .set_session_state(running.id, SessionState::Running)
-            .unwrap();
-        // A terminal session that must be left untouched.
-        let done = store
+        // No status event at all — must be absent from the result.
+        let silent = store
             .create_session(w.id, "shell", AdapterMode::Pty, None, None)
             .unwrap();
+
+        let status = |state| SessionEvent::Status { state };
+        // `live` ends on a non-terminal status; a later non-status event must
+        // not hide it.
         store
-            .set_session_state(done.id, SessionState::Done)
+            .append_event(live.id, &status(SessionState::Running))
             .unwrap();
+        store
+            .append_event(live.id, &status(SessionState::WaitingForInput))
+            .unwrap();
+        store
+            .append_event(
+                live.id,
+                &SessionEvent::Message {
+                    role: "user".into(),
+                    text: "hi".into(),
+                },
+            )
+            .unwrap();
+        // `ended` ends on a terminal status.
+        store
+            .append_event(ended.id, &status(SessionState::Running))
+            .unwrap();
+        store
+            .append_event(ended.id, &status(SessionState::Done))
+            .unwrap();
+        let _ = silent;
 
-        let n = store.interrupt_orphaned_sessions().unwrap();
-        assert_eq!(n, 2);
-
-        let by_id = |id: i64| {
-            store
-                .list_sessions(w.id)
-                .unwrap()
-                .into_iter()
-                .find(|s| s.id == id)
-                .unwrap()
-                .state
-        };
-        assert_eq!(by_id(starting.id), SessionState::Interrupted);
-        assert_eq!(by_id(running.id), SessionState::Interrupted);
-        assert_eq!(by_id(done.id), SessionState::Done);
+        assert_eq!(
+            store.latest_status_by_session().unwrap(),
+            vec![
+                (live.id, SessionState::WaitingForInput),
+                (ended.id, SessionState::Done),
+            ]
+        );
     }
 
     #[test]

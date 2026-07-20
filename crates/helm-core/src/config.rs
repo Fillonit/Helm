@@ -82,7 +82,9 @@ impl HelmConfig {
 
     /// Resolve the model/effort options for an agent, filling curated
     /// defaults for any field the `AgentDef` leaves empty. Unknown/pty
-    /// agents yield all-empty options.
+    /// agents yield all-empty options. Dynamic per-agent discovery (e.g.
+    /// Codex's on-disk model cache) is layered on in `Engine::agent_options`,
+    /// which owns runtime I/O — this stays pure and deterministic.
     pub fn agent_options(&self, name: &str) -> AgentOptions {
         let fallback = curated(name);
         match self.agent(name) {

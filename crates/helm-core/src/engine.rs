@@ -22,19 +22,34 @@ impl Engine {
         config: HelmConfig,
     ) -> Result<Self, CoreError> {
         let store = Store::open(db_path)?;
-        // Any session persisted as non-terminal has no live adapter after a
-        // restart (the Runtime is in-memory and starts empty), so it is an
-        // orphan — reconcile it to Interrupted so the UI never shows a stuck
-        // "Running" ghost and no send is routed to a dead handle.
-        store.interrupt_orphaned_sessions()?;
-        Ok(Engine {
+        let engine = Engine {
             store,
             bus: EventBus::new(),
             worktrees: WorktreeManager::new(worktree_root),
             emit_lock: std::sync::Mutex::new(()),
             config,
             runtime: crate::runtime::Runtime::new(),
-        })
+        };
+        // A session whose latest status event is non-terminal has no live
+        // adapter after a restart (the Runtime is in-memory and starts empty),
+        // so it is an orphan. Reconcile each by *emitting* an Interrupted status
+        // event rather than a bare column update: the UI derives session state
+        // from the latest status event, so an unpersisted row update lets the
+        // stale pre-restart status resurface — re-enabling the composer and
+        // routing sends to a dead handle ("running session N not found"). Keying
+        // off the event (not the row) also self-heals sessions a previous
+        // column-only reconcile left diverging.
+        for (id, state) in engine.store.latest_status_by_session()? {
+            if !state.is_terminal() {
+                engine.emit(
+                    id,
+                    SessionEvent::Status {
+                        state: SessionState::Interrupted,
+                    },
+                )?;
+            }
+        }
+        Ok(engine)
     }
 
     pub fn create_project(
@@ -275,8 +290,32 @@ impl Engine {
         self.store.get_session(session_id)
     }
 
+    /// Model/effort options for the picker. Codex models are discovered from
+    /// its on-disk cache so the picker only offers models the account can
+    /// actually use (a stale hardcoded name makes every turn fail on a ChatGPT
+    /// account). A user who pinned Codex `models` in config.toml keeps their
+    /// explicit list; discovered defaults stay unset so a session defers to the
+    /// user's own `~/.codex/config.toml` model unless they choose one.
     pub fn agent_options(&self, agent: &str) -> crate::config::AgentOptions {
-        self.config.agent_options(agent)
+        let opts = self.config.agent_options(agent);
+        if agent == "codex" {
+            let user_pinned = self
+                .config
+                .agent("codex")
+                .is_some_and(|d| !d.models.is_empty());
+            if !user_pinned {
+                if let Some(discovered) = crate::codex_models::discover() {
+                    let def = self.config.agent("codex");
+                    return crate::config::AgentOptions {
+                        models: discovered.models,
+                        efforts: discovered.efforts,
+                        default_model: def.and_then(|d| d.default_model.clone()),
+                        default_effort: def.and_then(|d| d.default_effort.clone()),
+                    };
+                }
+            }
+        }
+        opts
     }
 
     /// The single write path for session events: persist, then broadcast.
@@ -469,6 +508,19 @@ impl Engine {
                     );
                 }
             }
+            // Record the user's prompt in the transcript. Structured adapters
+            // only stream the agent's side of the conversation, so without this
+            // the user never sees what they sent. Emitted before the Write so it
+            // always precedes the turn's response events. PTY sessions are raw
+            // keystrokes (not turns), so they're excluded — the terminal echoes
+            // input itself.
+            let _ = self.emit(
+                session_id,
+                SessionEvent::Message {
+                    role: "user".into(),
+                    text: text.to_string(),
+                },
+            );
         }
 
         // Send bytes verbatim for both adapters — newline ownership belongs to
@@ -737,6 +789,85 @@ mod tests {
         assert_eq!(engine.events_since(s.id, 0).unwrap(), vec![env]);
     }
 
+    /// A daemon restart must reconcile a non-terminal (orphaned) session by
+    /// emitting a real `Interrupted` status event, not just updating the row.
+    /// The UI derives session state from the event buffer's latest status, so
+    /// without a persisted event the stale pre-restart status resurfaces, the
+    /// composer stays enabled, and a send routes to a dead handle
+    /// ("running session N not found").
+    #[tokio::test]
+    async fn restart_reconciles_orphan_with_persisted_interrupted_status() {
+        let repo = temp_repo();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("helm.db");
+        let wt = dir.path().join("worktrees");
+
+        // First run: create a session and drive it Running — persisting the
+        // stale status the UI would otherwise resurrect after a restart.
+        let sid = {
+            let engine = Engine::new(&db, wt.clone(), crate::HelmConfig::default()).unwrap();
+            let p = engine
+                .create_project("p", &repo.path().to_string_lossy(), "main", None)
+                .unwrap();
+            let w = engine
+                .create_workspace(p.id, "a", "helm/a", "main")
+                .await
+                .unwrap();
+            let s = engine
+                .create_session(w.id, "claude-code", AdapterMode::Structured)
+                .unwrap();
+            engine
+                .emit(
+                    s.id,
+                    SessionEvent::Status {
+                        state: SessionState::Running,
+                    },
+                )
+                .unwrap();
+            s.id
+        };
+
+        // Second run (restart): the orphan is reconciled and the event log
+        // carries a trailing Interrupted status agreeing with the row.
+        let engine = Engine::new(&db, wt, crate::HelmConfig::default()).unwrap();
+        let last_status = engine
+            .events_since(sid, 0)
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|e| match &e.event {
+                SessionEvent::Status { state } => Some(*state),
+                _ => None,
+            });
+        assert_eq!(last_status, Some(SessionState::Interrupted));
+        assert_eq!(
+            engine.get_session(sid).unwrap().state,
+            SessionState::Interrupted
+        );
+    }
+
+    /// A Codex `models` list pinned in config.toml is authoritative — cache
+    /// discovery is bypassed entirely, so this holds regardless of whether the
+    /// machine has a `~/.codex/models_cache.json`.
+    #[tokio::test]
+    async fn codex_agent_options_respects_pinned_config_models() {
+        let (_dir, engine) = temp_engine_with(crate::HelmConfig {
+            agents: vec![crate::AgentDef {
+                name: "codex".into(),
+                command: "codex".into(),
+                args: vec![],
+                adapter: AdapterMode::Structured,
+                models: vec!["pinned-a".into(), "pinned-b".into()],
+                efforts: vec![],
+                default_model: Some("pinned-a".into()),
+                default_effort: None,
+            }],
+        });
+        let opts = engine.agent_options("codex");
+        assert_eq!(opts.models, vec!["pinned-a", "pinned-b"]);
+        assert_eq!(opts.default_model.as_deref(), Some("pinned-a"));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_emits_broadcast_in_seq_order() {
         let repo = temp_repo();
@@ -972,6 +1103,18 @@ done
         let received = std::fs::read_to_string(dir.path().join("stdin-line.txt")).unwrap();
         let v: serde_json::Value = serde_json::from_str(received.trim()).unwrap();
         assert_eq!(v["message"]["content"][0]["text"], "raw text no newline");
+
+        // The user's own prompt is recorded in the transcript so their side of
+        // the conversation is visible (the adapter streams only the agent).
+        let evs = engine.events_since(session.id, 0).unwrap();
+        assert!(
+            evs.iter().any(|e| matches!(
+                &e.event,
+                SessionEvent::Message { role, text }
+                    if role == "user" && text == "raw text no newline"
+            )),
+            "expected a user message echo in the transcript"
+        );
 
         // checkpoint still made before the turn
         assert_eq!(engine.checkpoints(w.id).await.unwrap().len(), 1);

@@ -46,6 +46,18 @@ pub enum SessionState {
     Done,
 }
 
+impl SessionState {
+    /// A terminal session has no live adapter and cannot accept input. This is
+    /// the authoritative terminal set, mirrored by the composer's `ENDED` list
+    /// and the daemon's startup orphan reconciliation.
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            SessionState::Errored | SessionState::Interrupted | SessionState::Done
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: i64,
