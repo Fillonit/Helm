@@ -185,3 +185,69 @@ code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
 /* macOS overlay titlebar: draggable strip */
 .titlebar-drag { -webkit-app-region: drag; app-region: drag; }
 .titlebar-drag button, .titlebar-drag input { -webkit-app-region: no-drag; app-region: no-drag; }
+
+/* ---------------- diff viewer ---------------- */
+:root {
+  /* syntax palette — anchored on the phosphor-teal identity, tuned for the
+     #08090B canvas: teal for callable names, violet keywords, soft-green
+     strings, amber numerics, warm-gold types. */
+  --tok-comment: #596070;
+  --tok-keyword: #a78bfa;
+  --tok-string: #7fd38f;
+  --tok-number: #f5b84b;
+  --tok-function: #3be0cb;
+  --tok-class: #e5c07b;
+  --tok-property: #7dcfff;
+  --tok-operator: #9da0a8;
+  --tok-punct: #6a6e78;
+  --tok-tag: #f0908d;
+
+  --diff-add-bg: rgba(74, 222, 128, 0.06);
+  --diff-del-bg: rgba(248, 113, 113, 0.06);
+  --diff-add-word: rgba(74, 222, 128, 0.26);
+  --diff-del-word: rgba(248, 113, 113, 0.24);
+  --diff-filler-bg: rgba(255, 255, 255, 0.014);
+}
+
+.diff-gutter {
+  flex: none;
+  width: 3.25rem;
+  padding: 0 10px;
+  text-align: right;
+  color: var(--text-fainter);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.diff-sign {
+  flex: none;
+  width: 1.15rem;
+  text-align: center;
+  user-select: none;
+}
+.diff-code { white-space: pre; padding-right: 20px; }
+.diff-filler { background: var(--diff-filler-bg); }
+
+.diff-hunk-header {
+  padding: 3px 16px;
+  color: var(--accent-hover);
+  background: rgba(45, 212, 191, 0.05);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: text;
+}
+
+/* syntax token colours (Prism type -> class `tok-<type>`) */
+.tok-keyword, .tok-atrule, .tok-important, .tok-selector { color: var(--tok-keyword); }
+.tok-string, .tok-char, .tok-attr-value, .tok-inserted, .tok-url { color: var(--tok-string); }
+.tok-comment, .tok-prolog, .tok-doctype, .tok-cdata { color: var(--tok-comment); font-style: italic; }
+.tok-number, .tok-boolean, .tok-constant, .tok-symbol { color: var(--tok-number); }
+.tok-function, .tok-function-variable { color: var(--tok-function); }
+.tok-class-name, .tok-maybe-class-name, .tok-namespace, .tok-builtin { color: var(--tok-class); }
+.tok-property, .tok-attr-name, .tok-variable, .tok-parameter, .tok-property-access { color: var(--tok-property); }
+.tok-operator, .tok-entity { color: var(--tok-operator); }
+.tok-punctuation { color: var(--tok-punct); }
+.tok-tag, .tok-deleted, .tok-regex { color: var(--tok-tag); }
+
+/* word-level change tints — compose over syntax foreground colours */
+.diff-word-add { background: var(--diff-add-word); border-radius: 2px; }
+.diff-word-del { background: var(--diff-del-word); border-radius: 2px; }
