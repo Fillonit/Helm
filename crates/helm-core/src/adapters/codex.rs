@@ -13,6 +13,17 @@ use tokio::sync::mpsc;
 // The adapter spawn contract threads the full session context (engine, ids,
 // command, resume token, model/effort, exit hook) as positional args; grouping
 // them into a struct would only add indirection for a single call site.
+/// Codex logs a steady stream of MCP/transport diagnostics to stderr even on a
+/// healthy run. Drop those so a surfaced failure shows the real error, not noise.
+fn is_stderr_noise(line: &str) -> bool {
+    let l = line.trim();
+    l.is_empty()
+        || l.contains("rmcp::")
+        || l.contains("Transport channel closed")
+        || l.contains("worker quit")
+        || l.contains("Reading additional input from stdin")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
     engine: Arc<Engine>,
@@ -69,6 +80,23 @@ pub fn spawn(
                 }
             }
             cmd.args(&extra_args);
+            // `codex exec` defaults to a read-only sandbox, which makes an
+            // agentic editor useless — it can read the worktree but never apply
+            // an edit ("writing is blocked by read-only sandbox"). Grant
+            // workspace-write via the `-c` config override rather than `-s`:
+            // `-s`/`--sandbox` is rejected by the `exec resume` subcommand
+            // (`unexpected argument '-s'`), which silently broke every
+            // follow-up turn. `-c sandbox_mode=...` is accepted by both `exec`
+            // and `exec resume`. Skip if the user pinned a sandbox in config.
+            let has_sandbox = extra_args.iter().any(|a| {
+                a == "-s"
+                    || a == "--sandbox"
+                    || a.starts_with("--sandbox=")
+                    || a.contains("sandbox_mode")
+            });
+            if !has_sandbox {
+                cmd.args(["-c", "sandbox_mode=\"workspace-write\""]);
+            }
             if let Some(m) = &model {
                 cmd.args(["-m", m]);
             }
@@ -79,7 +107,7 @@ pub fn spawn(
                 .current_dir(&worktree)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null());
+                .stderr(Stdio::piped());
             let mut child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
@@ -103,6 +131,28 @@ pub fn spawn(
 
             let stdout = child.stdout.take().expect("stdout piped");
             let mut lines = BufReader::new(stdout).lines();
+            // Drain stderr concurrently so a chatty child never blocks on a full
+            // pipe, keeping the last few meaningful lines to surface if the turn
+            // fails. Codex spews MCP/transport noise to stderr; filter it so a
+            // real error isn't buried. Without this a failing turn (e.g. a bad
+            // flag) produced zero output and looked like nothing happened.
+            let stderr = child.stderr.take().expect("stderr piped");
+            let stderr_tail = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let tail = stderr_tail.clone();
+            let stderr_task = tokio::spawn(async move {
+                let mut errs = BufReader::new(stderr).lines();
+                while let Ok(Some(l)) = errs.next_line().await {
+                    if is_stderr_noise(&l) {
+                        continue;
+                    }
+                    let mut g = tail.lock().unwrap();
+                    g.push(l);
+                    let overflow = g.len().saturating_sub(6);
+                    if overflow > 0 {
+                        g.drain(0..overflow);
+                    }
+                }
+            });
             // Once all senders drop, `in_rx.recv()` returns `None` immediately and
             // forever. Disable the recv arm after the first `None` so the turn loop
             // does not busy-spin (re-killing the child) while draining stdout to EOF.
@@ -147,7 +197,27 @@ pub fn spawn(
                     },
                 }
             }
-            let _ = child.wait().await;
+            let status = child.wait().await;
+            let _ = stderr_task.await;
+            // A non-zero exit that the user didn't cause (not a kill/interrupt)
+            // means the turn failed. Surface the stderr tail instead of leaving
+            // the transcript silent.
+            let failed = status.map(|s| !s.success()).unwrap_or(true);
+            if failed && !killed && !turn_interrupted {
+                let detail = stderr_tail.lock().unwrap().join("\n");
+                let text = if detail.trim().is_empty() {
+                    "codex turn failed (no output)".to_string()
+                } else {
+                    format!("codex turn failed:\n{}", detail.trim())
+                };
+                let _ = engine.emit(
+                    session_id,
+                    SessionEvent::Message {
+                        role: "system".into(),
+                        text,
+                    },
+                );
+            }
             if killed {
                 break 'session;
             }
@@ -481,6 +551,160 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             .unwrap()
             .expect("on_exit called");
         assert!(ok, "idle kill is a clean end");
+    }
+
+    /// By default a codex turn grants workspace-write via `-c sandbox_mode`
+    /// (not `-s`, which `exec resume` rejects) so the agent can edit the
+    /// worktree; a user sandbox pinned in the agent's args suppresses it.
+    #[tokio::test]
+    async fn sandbox_defaults_to_workspace_write_and_respects_override() {
+        async fn call_line(extra_args: Vec<String>) -> String {
+            let repo = temp_repo();
+            let dir = tempfile::tempdir().unwrap();
+            let engine = Arc::new(
+                Engine::new(
+                    &dir.path().join("db"),
+                    dir.path().join("wt"),
+                    HelmConfig::default(),
+                )
+                .unwrap(),
+            );
+            let p = engine
+                .create_project("p", &repo.path().to_string_lossy(), "main", None)
+                .unwrap();
+            let w = engine
+                .create_workspace(p.id, "cx", "helm/cx", "main")
+                .await
+                .unwrap();
+            let s = engine
+                .create_session(w.id, "codex", AdapterMode::Structured)
+                .unwrap();
+            let script = write_fake_codex(dir.path());
+            let tx = spawn(
+                engine.clone(),
+                s.id,
+                std::path::PathBuf::from(&w.worktree_path),
+                script.to_string_lossy().to_string(),
+                extra_args,
+                None,
+                None,
+                None,
+                Box::new(|_| {}),
+            )
+            .unwrap();
+            tx.send(AdapterMsg::Write("go".into())).unwrap();
+            wait_file_lines(dir.path().join("calls.log"), 1).await;
+            let calls = std::fs::read_to_string(dir.path().join("calls.log")).unwrap();
+            tx.send(AdapterMsg::Kill).unwrap();
+            calls.lines().next().unwrap().to_string()
+        }
+
+        // Default: injected via `-c sandbox_mode` (accepted by exec + resume).
+        let default_call = call_line(vec![]).await;
+        assert!(
+            default_call.contains("sandbox_mode=\"workspace-write\""),
+            "default turn must grant workspace-write: {default_call}"
+        );
+        assert!(
+            !default_call.contains("-s "),
+            "must not use -s (exec resume rejects it): {default_call}"
+        );
+        // Override: user's sandbox wins, no injection.
+        let overridden = call_line(vec!["-s".into(), "danger-full-access".into()]).await;
+        assert!(overridden.contains("-s danger-full-access"));
+        assert!(
+            !overridden.contains("workspace-write"),
+            "user sandbox override must not be double-set: {overridden}"
+        );
+    }
+
+    /// A turn whose child exits non-zero must surface its stderr in the
+    /// transcript (filtering MCP noise) rather than failing silently, and the
+    /// session must stay alive for the next turn.
+    #[tokio::test]
+    async fn failed_turn_surfaces_stderr() {
+        let repo = temp_repo();
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(
+            Engine::new(
+                &dir.path().join("db"),
+                dir.path().join("wt"),
+                HelmConfig::default(),
+            )
+            .unwrap(),
+        );
+        let p = engine
+            .create_project("p", &repo.path().to_string_lossy(), "main", None)
+            .unwrap();
+        let w = engine
+            .create_workspace(p.id, "cx", "helm/cx", "main")
+            .await
+            .unwrap();
+        let s = engine
+            .create_session(w.id, "codex", AdapterMode::Structured)
+            .unwrap();
+        // Fake codex: emit one noise line + a real error to stderr, then fail.
+        let script = dir.path().join("boom-codex.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             echo 'ERROR rmcp::transport noise' 1>&2\n\
+             echo \"error: unexpected argument '-s' found\" 1>&2\n\
+             exit 2\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let (done_tx, _rx) = std::sync::mpsc::channel::<bool>();
+        let tx = spawn(
+            engine.clone(),
+            s.id,
+            std::path::PathBuf::from(&w.worktree_path),
+            script.to_string_lossy().to_string(),
+            vec![],
+            None,
+            None,
+            None,
+            Box::new(move |ok| {
+                let _ = done_tx.send(ok);
+            }),
+        )
+        .unwrap();
+
+        tx.send(AdapterMsg::Write("go".into())).unwrap();
+        let events = wait_for(&engine, s.id, |evs| {
+            evs.iter().any(|e| matches!(&e.event, SessionEvent::Message { role, text } if role == "system" && text.contains("codex turn failed")))
+        })
+        .await;
+        let msg = events
+            .iter()
+            .find_map(|e| match &e.event {
+                SessionEvent::Message { role, text } if role == "system" => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(msg.contains("unexpected argument"), "surfaced: {msg}");
+        assert!(!msg.contains("rmcp::"), "noise must be filtered: {msg}");
+        // Session stays alive: returns to WaitingForInput after the failure.
+        wait_for(&engine, s.id, |evs| {
+            evs.iter()
+                .filter(|e| {
+                    matches!(
+                        &e.event,
+                        SessionEvent::Status {
+                            state: SessionState::WaitingForInput
+                        }
+                    )
+                })
+                .count()
+                >= 2
+        })
+        .await;
+
+        tx.send(AdapterMsg::Kill).unwrap();
     }
 
     /// Dropping the sender WHILE A TURN IS IN FLIGHT must terminate the task and
